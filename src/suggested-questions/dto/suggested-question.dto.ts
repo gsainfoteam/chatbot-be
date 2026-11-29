@@ -94,10 +94,17 @@ export class SuggestedQuestionDto {
 
   @ApiProperty({
     description:
-      'ADMIN: 관리자가 직접 쓴 질문(위 칸), AI: 지글 공지에서 만든 질문(아래 칸)',
+      '질문의 출처 식별자. ziggle: 지글 공지, etc: 그 외. 출처가 추가되면 새로운 문자열 값이 올 수 있습니다.',
+    example: 'ziggle',
+  })
+  source: string;
+
+  @ApiProperty({
+    description:
+      '생성 방식. ADMIN: 관리자가 직접 쓴 질문(위 칸), AI: AI가 만든 질문(아래 칸). 실제 출처는 source를 사용합니다.',
     enum: SUGGESTED_QUESTION_SOURCES,
   })
-  source: SuggestedQuestionSource;
+  generationSource: SuggestedQuestionSource;
 }
 
 // ---------------------------------------------------------------- 관리자
@@ -236,6 +243,13 @@ export class AdminSuggestedQuestionDto {
 
   @ApiProperty({ enum: SUGGESTED_QUESTION_SOURCES })
   source: SuggestedQuestionSource;
+
+  @ApiProperty({
+    description:
+      '실제 출처 식별자. 위젯 API의 source에 해당합니다. ziggle: 지글 공지, etc: 그 외. 새 출처 문자열이 추가될 수 있습니다.',
+    example: 'ziggle',
+  })
+  sourceProvider: string;
 
   @ApiProperty({ enum: SUGGESTED_QUESTION_STATUSES })
   status: SuggestedQuestionStatus;

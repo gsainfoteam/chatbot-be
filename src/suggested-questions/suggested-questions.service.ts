@@ -27,7 +27,8 @@ export class SuggestedQuestionsService {
       id: row.id,
       question: row.question,
       prompt: row.prompt,
-      source: row.source,
+      source: row.sourceProvider,
+      generationSource: row.source,
     }));
   }
 }

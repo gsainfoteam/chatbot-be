@@ -1,3 +1,4 @@
+import { widgetHistory } from './widget-history';
 import {
   BadRequestException,
   Inject,
@@ -291,10 +292,11 @@ export class PlatformChatService {
         output,
         onContent,
         signal,
+        undefined,
+        (observed) => addUsage(usage, observed),
       );
       answerText = result.accumulatedContent;
       model = result.model || model;
-      addUsage(usage, result.usage);
       if (!result.completed || !answerText.trim()) {
         throw new ServiceUnavailableException('Incomplete answer stream');
       }
@@ -393,26 +395,7 @@ export class PlatformChatService {
           session.sessionId,
           historyBefore,
         );
-        let remaining = 32000;
-        input.history = [];
-        for (const message of previous.slice(0, 20)) {
-          if (
-            message.role !== MessageRole.USER &&
-            message.role !== MessageRole.ASSISTANT
-          )
-            continue;
-          const summary = message.metadata?.platform?.imageSummary;
-          const content = (
-            message.content +
-            (typeof summary === 'string'
-              ? '\n[이전 이미지 요약]\n' + summary
-              : '')
-          ).slice(0, remaining);
-          if (!content) break;
-          remaining -= content.length;
-          input.history.push({ id: message.id, role: message.role, content });
-        }
-        input.history.reverse();
+        input.history = widgetHistory(previous);
       }
       const user = regenerateId
         ? undefined

@@ -106,8 +106,8 @@ sources는 스냅샷과 SSE에서 `{id,kind,title,url,official?}`로 동일하�
 | 503 SERVER_DRAINING      | 종료 중인 서버; 같은 요청 ID로 재시도                                        |
 
 - `GENERATION_TIMEOUT_MS`: 기본 300000 (5분). 대기 시간 포함, 업로드·접수 이전은 제외.
-- `GENERATION_RETENTION_MS`: 최종 상태 이후 기본 86400000 (24시간).
-- `GENERATION_EVENT_RETENTION_MS`: 기본 86400000. 스냅샷 보관보다 짧게 설정 가능, 길면 스냅샷 보관으로 제한.
+- `GENERATION_RETENTION_MS`: 최종 상태 이후 기본 86400000 (24시간), 설정 범위 1000~31536000000 (최대 365일).
+- `GENERATION_EVENT_RETENTION_MS`: 기본 86400000, 설정 범위 1000~31536000000. 스냅샷 보관보다 짧게 설정 가능, 길면 스냅샷 보관으로 제한.
 - 임시 정규화 이미지와 실행 입력은 PostgreSQL 별도 테이블에 저장하고 최종 상태 전환과 함께 삭제한다. 비정상 종료도 임대 만료 정리에서 삭제한다.
 - 보관 만료 후 이벤트/text/sources/steps를 정리하고 `(sessionId,clientRequestId,fingerprint,메시지 ID)` 기록을 유지한다. 같은 ID는 다시 실행하지 않는다. 세션 삭제 시 외래키 cascade 정책을 따른다.
 - 기존 영구 메시지 보관 정책은 유지한다.
@@ -122,7 +122,7 @@ sources는 스냅샷과 SSE에서 `{id,kind,title,url,official?}`로 동일하�
 
 출력 필터는 미완성 번호/URL/마크다운 링크/인용 토큰만 보류한다. 출처 인용은 완성된 후 검증된 링크로 치환한다. 8192자를 넘는 미완성 항목은 안전한 문구로 대체하고 그 항목의 나머지도 경계까지 버린다. 뒤에 학번이 추가될지 알 수 없으므로 스트리밍에서는 **단일 학번 모양 8자리 숫자도 가린다**. 일부 날짜/문서번호도 가려질 수 있는 보수적 정책이다. 짧은 일반 문장은 즉시 공개한다.
 
-SIGTERM 시 신규 실행권 획득을 멈추고 진행 중 작업과 임대 갱신이 끝날 때까지 기다린다. 컨테이너 시작 스크립트는 node를 직접 exec해 신호가 애플리케이션에 도달하게 한다.
+SIGTERM 시 신규 실행권 획득을 멈추고 진행 중 작업을 기다리며 임대를 갱신한다. DB 응답 지연을 포함한 전체 종료 대기는 최대 310초다. 상한에 도달하면 모델 중단 신호를 보내고 임대 갱신을 멈춰, 남은 작업을 임대 만료 복구 경로에 맡긴다. 컨테이너 시작 스크립트는 node를 직접 exec해 신호가 애플리케이션에 도달하게 한다.
 
 실제 GitOps 확인: [Traefik Ingress](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/ingress.yaml)는 HTTPS redirect middleware만 명시한다. [공통 Deployment](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/deployment.yaml)에는 terminationGracePeriodSeconds가 없다. **종료 유예 연장은 배포 필수 조건이 아닌 선택적인 운영 개선이다.** 현재 요청량에서는 기존 배포 설정을 유지하고, 배포 중 일부 진행 중인 답변이 실패할 수 있음을 허용한다. 서버가 강제 종료되면 공개된 부분 답변을 보존하고, 실행 임대 만료 후 복구 실행기가 `failed / SERVER_INTERRUPTED`로 확정한다. 다른 서버에서 해당 LLM 생성을 이어가거나 자동 재실행하지 않는다.
 
@@ -163,7 +163,7 @@ CI DB는 실행마다 생성·폐기하며 호스트 포트를 runner의 `127.0.
 
 `test/generations.e2e-spec.ts`는 두 HTTP 인스턴스로 중복 접수/한도/실행권, 누락 없는 재생, 소유권/인증, 명시적 중지, 완료 경합, 최종 저장 롤백, 임대/시간 만료, 이벤트/스냅샷 만료, 이미지 저장/업로드 중단/충돌, BAD 재생성을 검증한다. 전송 지연 테스트는 안전 content 직전부터 실제 HTTP reader 수신까지 30회 측정하여 p95 ≤100ms를 확인한다. 원격 모델 지연과 안전성 보류 시간은 제외한다.
 
-브라우저 검증용 페이지는 테스트 서버에만 존재한다. 아래 모드에서 `/tmp/generation-browser-ready.json`의 URL을 Chromium으로 열어 접수 직후/생성 중/완료 후 새로고침을 반복한다. 첫 작업 완료 후 두 번째 작업을 명시적으로 취소하고 `/tmp/generation-browser-finished`를 생성하면 DB에서 생성 호출 2회·질문 2개·완료 1개·취소 1개인지 확인하고 종료한다. 재실행 전 자신이 만든 완료 파일을 제거한다.
+브라우저 검증용 페이지는 테스트 서버에만 존재한다. 아래 모드가 출력하는 실행별 임시 디렉터리의 `ready.json` URL을 Chromium으로 열어 접수 직후/생성 중/완료 후 새로고침을 반복한다. 첫 작업 완료 후 두 번째 작업을 명시적으로 취소하고 `ready.json`의 `finishedPath`에 완료 파일을 생성하면 DB에서 생성 호출 2회·질문 2개·완료 1개·취소 1개인지 확인하고 종료한다. 브라우저 저장 키와 완료 파일을 실행 ID로 격리하며, 완료 대기는 최대 570초이고 테스트 종료 시 해당 실행의 임시 디렉터리를 삭제한다.
 
 ```sh
 GENERATION_TEST_DATABASE_URL=... GENERATION_BROWSER_HARNESS=1 \

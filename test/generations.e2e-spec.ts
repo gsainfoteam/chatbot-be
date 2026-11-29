@@ -15,7 +15,9 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Readable, PassThrough } from 'node:stream';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { request as httpRequest } from 'node:http';
 import sharp from 'sharp';
@@ -53,6 +55,8 @@ suite('durable generations with PostgreSQL and two instances', () => {
   let session: { sessionId: string; widgetKeyId: string },
     auth: Record<string, string>;
   const testSchema = 'generation_test_' + randomUUID().replace(/-/g, '');
+  const browserRunId = randomUUID();
+  let browserDirectory: string | undefined;
   const jwt = new JwtService({ secret: 'isolated-generation-test-only' });
   let producer: jest.Mock, imageProducer: jest.Mock;
   let png: Buffer;
@@ -159,10 +163,9 @@ suite('durable generations with PostgreSQL and two instances', () => {
           reply
             .type('text/html')
             .send(
-              readFileSync(
-                'test/fixtures/generation-reconnect.html',
-                'utf8',
-              ).replace('__TOKEN__', auth.authorization.slice(7)),
+              readFileSync('test/fixtures/generation-reconnect.html', 'utf8')
+                .replace('__TOKEN__', auth.authorization.slice(7))
+                .replace('__RUN_ID__', browserRunId),
             );
         });
     }
@@ -218,6 +221,8 @@ suite('durable generations with PostgreSQL and two instances', () => {
     await appA?.close();
     await appB?.close();
     boot?.mockRestore();
+    if (browserDirectory)
+      rmSync(browserDirectory, { recursive: true, force: true });
     await client?.end();
     if (admin) {
       await admin.unsafe(`drop schema "${testSchema}" cascade`);
@@ -297,11 +302,24 @@ suite('durable generations with PostgreSQL and two instances', () => {
         steps: [],
         usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
       }));
+      browserDirectory = mkdtempSync(join(tmpdir(), 'generation-browser-'));
+      const finishedPath = join(browserDirectory, browserRunId + '-finished');
+      const readyPath = join(browserDirectory, 'ready.json');
       writeFileSync(
-        '/tmp/generation-browser-ready.json',
-        JSON.stringify({ url: (await appA.getUrl()) + '/_generation-browser' }),
+        readyPath,
+        JSON.stringify({
+          url: (await appA.getUrl()) + '/_generation-browser',
+          runId: browserRunId,
+          finishedPath,
+        }),
       );
-      while (!existsSync('/tmp/generation-browser-finished')) await delay(250);
+      console.log('Browser harness ready: ' + readyPath);
+      const deadline = Date.now() + 570000;
+      while (!existsSync(finishedPath)) {
+        if (Date.now() >= deadline)
+          throw new Error('Browser harness completion timed out');
+        await delay(250);
+      }
       const rows = await db.select().from(schema.chatGenerations);
       expect(rows.filter((r) => r.status === 'completed')).toHaveLength(1);
       expect(rows.filter((r) => r.status === 'cancelled')).toHaveLength(1);
@@ -573,6 +591,178 @@ suite('durable generations with PostgreSQL and two instances', () => {
     expect((await repoB.cancel(session.sessionId, row.id)).status).toBe(
       result.status,
     );
+  });
+
+  it.each(['lease', 'deadline'])(
+    'rolls back an answer when %s expires during storage',
+    async (field) => {
+      const { row } = await repoA.accept(session, input(), []);
+      const claimed = (await repoA.claim(randomUUID()))!;
+      await repoA.publish(
+        row.id,
+        claimed.row.owner!,
+        'content',
+        '보존할 부분.',
+      );
+      const chat = appA.get(ChatService);
+      const original = chat.createMessage.bind(chat);
+      const now = Date.now();
+      if (field === 'deadline')
+        await db
+          .update(schema.chatGenerations)
+          .set({ deadline: new Date(now + 10000) })
+          .where(eq(schema.chatGenerations.id, row.id));
+      let clock: jest.SpyInstance | undefined;
+      const create = jest
+        .spyOn(chat, 'createMessage')
+        .mockImplementationOnce(async (...args) => {
+          const answer = await original(...args);
+          clock = jest
+            .spyOn(Date, 'now')
+            .mockReturnValue(now + (field === 'lease' ? 31000 : 11000));
+          return answer;
+        });
+      try {
+        const result = await repoA.complete(row.id, claimed.row.owner!, {}, 7);
+        expect(result).toMatchObject({
+          status: 'failed',
+          answerMessageId: null,
+          text: '보존할 부분.',
+          error: {
+            code:
+              field === 'lease' ? 'SERVER_INTERRUPTED' : 'GENERATION_TIMEOUT',
+          },
+        });
+      } finally {
+        clock?.mockRestore();
+        create.mockRestore();
+      }
+      expect(
+        await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.role, 'assistant')),
+      ).toHaveLength(0);
+      expect((await db.select().from(schema.usageDaily))[0]).toMatchObject({
+        totalAnswers: 0,
+        totalTokens: 7,
+      });
+    },
+  );
+
+  it.each(['expired', 'valid', 'cancelling'])(
+    'classifies provider failure with a %s lease and preserves cancellation priority',
+    async (state) => {
+      const { row } = await repoA.accept(session, input(), []);
+      const claimed = (await repoA.claim(randomUUID()))!;
+      if (state === 'cancelling') await repoA.cancel(session.sessionId, row.id);
+      if (state !== 'valid')
+        await db
+          .update(schema.chatGenerations)
+          .set({ leaseUntil: new Date(0) })
+          .where(eq(schema.chatGenerations.id, row.id));
+      const result = await repoA.fail(
+        row.id,
+        claimed.row.owner!,
+        { code: 'PROVIDER_ERROR', message: 'provider' },
+        3,
+      );
+      expect(result?.status).toBe(
+        state === 'cancelling' ? 'cancelled' : 'failed',
+      );
+      expect(result?.error?.code ?? null).toBe(
+        state === 'cancelling'
+          ? null
+          : state === 'expired'
+            ? 'SERVER_INTERRUPTED'
+            : 'PROVIDER_ERROR',
+      );
+    },
+  );
+
+  it('rejects purged events even if the application clock sees a future expiry', async () => {
+    const { row } = await repoA.accept(session, input(), []);
+    await repoA.cancel(session.sessionId, row.id);
+    await db
+      .delete(schema.chatGenerationEvents)
+      .where(eq(schema.chatGenerationEvents.generationId, row.id));
+    await db
+      .update(schema.chatGenerations)
+      .set({
+        eventsPurged: true,
+        eventsExpireAt: new Date(Date.now() + 3600000),
+      })
+      .where(eq(schema.chatGenerations.id, row.id));
+    const response = await appB.inject({
+      method: 'GET',
+      url: `${root}/${row.id}/events`,
+      headers: auth,
+    });
+    expect(response.statusCode).toBe(410);
+    expect(response.json().code).toBe('EVENTS_EXPIRED');
+  });
+
+  it('retains provider usage on a truncated answer without creating an assistant message', async () => {
+    producer.mockImplementationOnce(async () => ({
+      stream: Readable.from([
+        tokenChunk('부분 답변.') +
+          'data: ' +
+          JSON.stringify({
+            usage: {
+              prompt_tokens: 60,
+              completion_tokens: 40,
+              total_tokens: 100,
+            },
+          }) +
+          '\n\n',
+      ]),
+      resources: [],
+      sources: [],
+      pageImages: [],
+      referencedDocumentCount: 0,
+      steps: [],
+      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+    }));
+    const created = await post(payload());
+    const result = await until(
+      () => snapshot(created.json().generationId),
+      (s) => terminal(s.status),
+    );
+    expect(result).toMatchObject({
+      status: 'failed',
+      answerMessageId: null,
+      error: { code: 'PROVIDER_ERROR' },
+    });
+    expect((await db.select().from(schema.usageDaily))[0]).toMatchObject({
+      totalTokens: 103,
+      totalAnswers: 0,
+    });
+  });
+
+  it('documents JSON and multipart request bodies separately', () => {
+    const document = SwaggerModule.createDocument(
+      appA,
+      new DocumentBuilder().build(),
+    );
+    const body = document.paths[root].post!.requestBody as {
+      content: Record<
+        string,
+        { schema: { properties: Record<string, unknown>; required: string[] } }
+      >;
+    };
+    expect(body.content['application/json'].schema.required).toEqual([
+      'clientRequestId',
+      'kind',
+    ]);
+    expect(
+      body.content['application/json'].schema.properties,
+    ).not.toHaveProperty('payload');
+    expect(body.content['multipart/form-data'].schema.required).toEqual([
+      'payload',
+    ]);
+    expect(
+      body.content['multipart/form-data'].schema.properties,
+    ).not.toHaveProperty('clientRequestId');
   });
 
   it.each(['lease', 'deadline'])(

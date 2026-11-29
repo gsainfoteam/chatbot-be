@@ -380,94 +380,50 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-                - type: object
-                  required:
-                    - clientRequestId
-                    - kind
-                  properties:
-                    clientRequestId:
-                      type: string
-                      format: uuid
-                    kind:
-                      type: string
-                      enum:
-                        - chat
-                        - regenerate
-                    question:
-                      type: string
-                      maxLength: 4000
-                    originalAnswerMessageId:
-                      type: string
-                      format: uuid
-                    images:
-                      type: array
-                      maxItems: 3
-                      items:
-                        type: object
-                        required:
-                          - id
-                        properties:
-                          id:
-                            type: string
-                            format: uuid
-                - type: object
-                  required:
-                    - payload
-                  properties:
-                    payload:
-                      type: string
-                      description: >-
-                        JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}.
-                        각 첨부는 image_<UUID> 파일 필드로 전송합니다.
-                  additionalProperties:
-                    type: string
-                    format: binary
+              type: object
+              required:
+                - clientRequestId
+                - kind
+              properties:
+                clientRequestId:
+                  type: string
+                  format: uuid
+                kind:
+                  type: string
+                  enum:
+                    - chat
+                    - regenerate
+                question:
+                  type: string
+                  maxLength: 4000
+                originalAnswerMessageId:
+                  type: string
+                  format: uuid
+                images:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required:
+                      - id
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
           multipart/form-data:
             schema:
-              oneOf:
-                - type: object
-                  required:
-                    - clientRequestId
-                    - kind
-                  properties:
-                    clientRequestId:
-                      type: string
-                      format: uuid
-                    kind:
-                      type: string
-                      enum:
-                        - chat
-                        - regenerate
-                    question:
-                      type: string
-                      maxLength: 4000
-                    originalAnswerMessageId:
-                      type: string
-                      format: uuid
-                    images:
-                      type: array
-                      maxItems: 3
-                      items:
-                        type: object
-                        required:
-                          - id
-                        properties:
-                          id:
-                            type: string
-                            format: uuid
-                - type: object
-                  required:
-                    - payload
-                  properties:
-                    payload:
-                      type: string
-                      description: >-
-                        JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}.
-                        각 첨부는 image_<UUID> 파일 필드로 전송합니다.
-                  additionalProperties:
-                    type: string
-                    format: binary
+              type: object
+              required:
+                - payload
+              properties:
+                payload:
+                  type: string
+                  description: >-
+                    JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}. 각 첨부는
+                    image_<UUID> 파일 필드로 전송합니다.
+              additionalProperties:
+                type: string
+                format: binary
       responses:
         '200':
           description: 이미 접수한 작업 스냅샷

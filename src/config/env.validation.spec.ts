@@ -276,3 +276,16 @@ describe('web search configuration', () => {
     expect(() => validate(baseEnv({ ...credentials, ...settings }))).toThrow();
   });
 });
+
+describe('generation retention limits', () => {
+  const env = { LLM_PROVIDER: 'openrouter', OPEN_ROUTER_API_KEY: 'or-key' };
+  it.each(['GENERATION_RETENTION_MS', 'GENERATION_EVENT_RETENTION_MS'])(
+    'bounds %s before starting the server',
+    (key) => {
+      for (const value of [86400000, 31536000000])
+        expect(() => validate(baseEnv({ ...env, [key]: value }))).not.toThrow();
+      for (const value of [999, 31536000001, 8640000000000000])
+        expect(() => validate(baseEnv({ ...env, [key]: value }))).toThrow(key);
+    },
+  );
+});

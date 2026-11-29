@@ -66,6 +66,69 @@ describe('durable generation provider consumption', () => {
     ).rejects.toThrow('database unavailable');
     expect(sink).toHaveBeenCalledTimes(1);
   });
+  it('destroys a stream when the signal was aborted before consumption', async () => {
+    const stream = new PassThrough();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      transport.consume(
+        stream,
+        new AnswerOutputFilter(),
+        async () => {},
+        controller.signal,
+      ),
+    ).rejects.toThrow();
+    expect(stream.destroyed).toBe(true);
+  });
+  it.each(['complete', 'partial', 'eof'])(
+    'bounds oversized %s provider lines before publishing content',
+    async (kind) => {
+      const data = token('가'.repeat(400000));
+      const chunks =
+        kind === 'partial'
+          ? [data.slice(0, -2), data.slice(-2)]
+          : [kind === 'eof' ? data.trimEnd() : data];
+      const sink = jest.fn(async () => {});
+      await expect(
+        transport.consume(
+          Readable.from(chunks),
+          new AnswerOutputFilter(),
+          sink,
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow('Provider event too large');
+      expect(sink).not.toHaveBeenCalled();
+    },
+  );
+  it.each([false, true])(
+    'reports the latest usage exactly once, including incomplete streams (done=%s)',
+    async (completed) => {
+      const usage = {
+        prompt_tokens: 60,
+        completion_tokens: 40,
+        total_tokens: 100,
+      };
+      const data =
+        token('답변.') +
+        'data: ' +
+        JSON.stringify({ usage }) +
+        '\n\n' +
+        (completed ? 'data: [DONE]\n\n' : '');
+      const observed = jest.fn();
+      const result = transport.consume(
+        Readable.from([data]),
+        new AnswerOutputFilter(),
+        async () => {},
+        new AbortController().signal,
+        undefined,
+        observed,
+      );
+      if (completed) await expect(result).resolves.toMatchObject({ usage });
+      else await expect(result).rejects.toThrow('Incomplete provider stream');
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(observed).toHaveBeenCalledWith(usage);
+    },
+  );
   it('creates directly usable resource links and rejects traversal/external injection', () => {
     const result = generationSources(
       [

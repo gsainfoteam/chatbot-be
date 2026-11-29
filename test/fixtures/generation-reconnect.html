@@ -19,7 +19,13 @@
       last = 0;
     const status = document.querySelector('#status'),
       answer = document.querySelector('#answer');
-    const key = 'generation-browser-request';
+    const runId = '__RUN_ID__';
+    const key = 'generation-browser-request-' + runId;
+    let submitting = false,
+      restoring = true;
+    const isActive = () =>
+      snapshot &&
+      !['completed', 'failed', 'cancelled'].includes(snapshot.status);
     async function api(path, method = 'GET', body) {
       const r = await fetch(root + path, {
         method,
@@ -30,6 +36,8 @@
       return r.json();
     }
     function apply(s) {
+      if (snapshot?.generationId === s.generationId && s.lastEventId < last)
+        return;
       snapshot = s;
       last = s.lastEventId;
       status.textContent = s.status;
@@ -82,20 +90,34 @@
         await subscribe();
     }
     document.querySelector('#start').onclick = async () => {
-      const clientRequestId = crypto.randomUUID();
+      if (submitting || restoring || isActive()) return;
+      submitting = true;
+      const clientRequestId = snapshot
+        ? crypto.randomUUID()
+        : localStorage.getItem(key) || crypto.randomUUID();
       localStorage.setItem(key, clientRequestId);
-      apply(
-        await api('', 'POST', {
-          clientRequestId,
-          kind: 'chat',
-          question: '브라우저 복구 검증',
-        }),
-      );
-      await subscribe();
+      try {
+        apply(
+          await api('', 'POST', {
+            clientRequestId,
+            kind: 'chat',
+            question: '브라우저 복구 검증',
+          }),
+        );
+        await subscribe();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        submitting = false;
+      }
     };
     document.querySelector('#reload').onclick = () => location.reload();
     document.querySelector('#cancel').onclick = async () =>
       apply(await api('/' + snapshot.generationId + '/cancel', 'POST', {}));
-    restore().catch((e) => (status.textContent = e.message));
+    restore()
+      .catch((e) => (status.textContent = e.message))
+      .finally(() => {
+        restoring = false;
+      });
   </script>
 </html>

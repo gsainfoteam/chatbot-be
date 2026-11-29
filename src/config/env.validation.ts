@@ -425,11 +425,13 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsNumber()
   @Min(1000)
+  @Max(31536000000)
   GENERATION_RETENTION_MS?: number;
 
   @IsOptional()
   @IsNumber()
   @Min(1000)
+  @Max(31536000000)
   GENERATION_EVENT_RETENTION_MS?: number;
 
   // Swagger API 문서 잠금 (둘 다 설정 시 Basic Auth 적용)

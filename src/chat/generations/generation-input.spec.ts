@@ -62,6 +62,18 @@ describe('generation request identity and cursors', () => {
       ),
     ).toThrow();
   });
+  it.each([
+    { kind: ['chat'] },
+    { kind: ['regenerate'] },
+    { kind: {} },
+    { kind: 1 },
+    { kind: null },
+    { kind: undefined },
+  ])('rejects a non-string kind $kind', ({ kind }) => {
+    expect(() =>
+      parseGenerationInput({ ...payload, kind }, files, session),
+    ).toThrow();
+  });
   it('validates both cursor sources before starting SSE', () => {
     expect(eventCursor(undefined, undefined)).toBe(0);
     expect(eventCursor('42', '42')).toBe(42);

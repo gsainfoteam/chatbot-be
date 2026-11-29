@@ -35,6 +35,11 @@ import {
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 export type GenerationRow = typeof jobs.$inferSelect;
 const active = ['queued', 'running', 'cancelling'] as const;
+class GenerationExpiredError extends Error {
+  constructor(readonly reason: GenerationError) {
+    super(reason.code);
+  }
+}
 export function generationHttpError(
   status: number,
   code: string,
@@ -458,39 +463,55 @@ export class GenerationRepository {
       if (!row || terminal(row.status) || row.owner !== owner) return;
       await this.usage.recordUsage(row.sessionId, { totalTokens }, tx);
       if (row.status === 'cancelling') return this.finish(tx, row, 'cancelled');
-      if ((row.leaseUntil?.getTime() ?? 0) <= Date.now())
-        return this.finish(tx, row, 'failed', {
-          code: 'SERVER_INTERRUPTED',
-          message: '서버에서 답변 생성이 중단되었습니다.',
+      const expired = this.executionError(row);
+      if (expired) return this.finish(tx, row, 'failed', expired);
+      try {
+        // Roll back the answer and answer count, but retain observed token usage.
+        return await tx.transaction(async (savepoint) => {
+          const answer = await this.chat.createMessage(
+            row.sessionId,
+            {
+              role: MessageRole.ASSISTANT,
+              content: row.text,
+              metadata: {
+                ...metadata,
+                generationId: row.id,
+                userMessageId: row.userMessageId,
+                generationSources: row.sources,
+                steps: row.steps,
+                ...(row.originalAnswerMessageId
+                  ? {
+                      regeneratedFromMessageId: row.originalAnswerMessageId,
+                      regeneratedFromFeedback: 'BAD',
+                    }
+                  : {}),
+              },
+            },
+            savepoint,
+          );
+          const expired = this.executionError(row);
+          if (expired) throw new GenerationExpiredError(expired);
+          return this.finish(savepoint, row, 'completed', null, answer.id);
         });
-      if (row.deadline.getTime() <= Date.now())
-        return this.finish(tx, row, 'failed', {
-          code: 'GENERATION_TIMEOUT',
-          message: '답변 생성 제한 시간을 초과했습니다.',
-        });
-      const answer = await this.chat.createMessage(
-        row.sessionId,
-        {
-          role: MessageRole.ASSISTANT,
-          content: row.text,
-          metadata: {
-            ...metadata,
-            generationId: row.id,
-            userMessageId: row.userMessageId,
-            generationSources: row.sources,
-            steps: row.steps,
-            ...(row.originalAnswerMessageId
-              ? {
-                  regeneratedFromMessageId: row.originalAnswerMessageId,
-                  regeneratedFromFeedback: 'BAD',
-                }
-              : {}),
-          },
-        },
-        tx,
-      );
-      return this.finish(tx, row, 'completed', null, answer.id);
+      } catch (error) {
+        if (!(error instanceof GenerationExpiredError)) throw error;
+        return this.finish(tx, row, 'failed', error.reason);
+      }
     });
+  }
+  private executionError(row: GenerationRow): GenerationError | null {
+    const now = Date.now();
+    if (row.leaseUntil && row.leaseUntil.getTime() <= now)
+      return {
+        code: 'SERVER_INTERRUPTED',
+        message: '서버에서 답변 생성이 중단되었습니다.',
+      };
+    if (row.deadline.getTime() <= now)
+      return {
+        code: 'GENERATION_TIMEOUT',
+        message: '답변 생성 제한 시간을 초과했습니다.',
+      };
+    return null;
   }
   async fail(
     id: string,
@@ -502,11 +523,7 @@ export class GenerationRepository {
       const row = await this.locked(tx, id);
       if (!row || terminal(row.status) || row.owner !== owner) return;
       await this.usage.recordUsage(row.sessionId, { totalTokens }, tx);
-      if (row.deadline.getTime() <= Date.now())
-        error = {
-          code: 'GENERATION_TIMEOUT',
-          message: '답변 생성 제한 시간을 초과했습니다.',
-        };
+      error = this.executionError(row) ?? error;
       return this.finish(
         tx,
         row,
@@ -592,7 +609,10 @@ export class GenerationRepository {
         .where(and(eq(jobs.id, id), eq(jobs.sessionId, sessionId)))
         .for('share');
       if (!row) throw new NotFoundException('Generation not found');
-      if (row.eventsExpireAt && row.eventsExpireAt.getTime() <= Date.now())
+      if (
+        row.eventsPurged ||
+        (row.eventsExpireAt && row.eventsExpireAt.getTime() <= Date.now())
+      )
         throw generationHttpError(
           410,
           'EVENTS_EXPIRED',

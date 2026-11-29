@@ -161,6 +161,7 @@ export class ChatStreamTransport {
     onContent: (delta: string) => Promise<void>,
     signal: AbortSignal,
     onFirstToken?: () => void,
+    onUsage?: (usage: LlmUsage) => void,
   ): Promise<StreamConsumeResult> {
     let buffer = '';
     let accumulatedContent = '';
@@ -170,7 +171,6 @@ export class ChatStreamTransport {
     let incomplete = false;
     const decoder = new StringDecoder('utf8');
     const abort = () => stream.destroy(new Error('Generation aborted'));
-    signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     const emit = async (content: string) => {
       if (!content) return;
@@ -178,7 +178,12 @@ export class ChatStreamTransport {
       await onContent(content);
       accumulatedContent += content;
     };
+    const checkSize = (raw: string) => {
+      if (Buffer.byteLength(raw, 'utf8') > 1024 * 1024)
+        throw new Error('Provider event too large');
+    };
     const line = async (raw: string) => {
+      checkSize(raw);
       if (!raw.startsWith('data:')) return;
       const data = raw.slice(5).trim();
       if (!data) return;
@@ -196,6 +201,7 @@ export class ChatStreamTransport {
         usage?: LlmUsage;
         error?: unknown;
       };
+      if (parsed.usage) usage = parsed.usage;
       if (parsed.error) throw new Error('Provider error');
       const choice = parsed.choices?.[0];
       if (choice?.finish_reason && choice.finish_reason !== 'stop')
@@ -205,9 +211,9 @@ export class ChatStreamTransport {
         await emit(output.push(choice.delta.content));
       }
       if (parsed.model) model = parsed.model;
-      if (parsed.usage) usage = parsed.usage;
     };
     try {
+      signal.throwIfAborted();
       for await (const chunk of stream) {
         signal.throwIfAborted();
         buffer += decoder.write(
@@ -218,10 +224,10 @@ export class ChatStreamTransport {
           await line(buffer.slice(0, newline));
           buffer = buffer.slice(newline + 1);
         }
-        if (buffer.length > 1024 * 1024)
-          throw new Error('Provider event too large');
+        checkSize(buffer);
       }
       buffer += decoder.end();
+      checkSize(buffer);
       if (buffer.trim()) await line(buffer);
       // EOF by itself is never success. Length/content-filter stops also fail.
       if (!done || incomplete) throw new Error('Incomplete provider stream');
@@ -230,6 +236,8 @@ export class ChatStreamTransport {
     } finally {
       signal.removeEventListener('abort', abort);
       if (!stream.destroyed) stream.destroy();
+      // Preserve the last provider usage snapshot even on abort/truncation.
+      if (usage) onUsage?.(usage);
     }
   }
 

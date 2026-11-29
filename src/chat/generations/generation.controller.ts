@@ -13,8 +13,6 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiBody,
-  ApiConsumes,
   ApiOperation,
   ApiQuery,
   ApiHeader,
@@ -70,47 +68,49 @@ export class GenerationController {
   ) {}
 
   @Post()
-  @ApiConsumes('application/json', 'multipart/form-data')
   @ApiOperation({
     summary: '접속 수명과 독립적인 질문/재생성 접수',
     description:
       'clientRequestId로 멱등 접수. 이미지 작업은 검증·공유 저장 완료 후 응답합니다. 재연결 시에는 이미지가 필요 없습니다.',
-  })
-  @ApiBody({
-    schema: {
-      oneOf: [
-        {
-          type: 'object',
-          required: ['clientRequestId', 'kind'],
-          properties: {
-            clientRequestId: { type: 'string', format: 'uuid' },
-            kind: { type: 'string', enum: ['chat', 'regenerate'] },
-            question: { type: 'string', maxLength: 4000 },
-            originalAnswerMessageId: { type: 'string', format: 'uuid' },
-            images: {
-              type: 'array',
-              maxItems: 3,
-              items: {
-                type: 'object',
-                required: ['id'],
-                properties: { id: { type: 'string', format: 'uuid' } },
+    requestBody: {
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            required: ['clientRequestId', 'kind'],
+            properties: {
+              clientRequestId: { type: 'string', format: 'uuid' },
+              kind: { type: 'string', enum: ['chat', 'regenerate'] },
+              question: { type: 'string', maxLength: 4000 },
+              originalAnswerMessageId: { type: 'string', format: 'uuid' },
+              images: {
+                type: 'array',
+                maxItems: 3,
+                items: {
+                  type: 'object',
+                  required: ['id'],
+                  properties: { id: { type: 'string', format: 'uuid' } },
+                },
               },
             },
           },
         },
-        {
-          type: 'object',
-          required: ['payload'],
-          properties: {
-            payload: {
-              type: 'string',
-              description:
-                'JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}. 각 첨부는 image_<UUID> 파일 필드로 전송합니다.',
+        'multipart/form-data': {
+          schema: {
+            type: 'object',
+            required: ['payload'],
+            properties: {
+              payload: {
+                type: 'string',
+                description:
+                  'JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}. 각 첨부는 image_<UUID> 파일 필드로 전송합니다.',
+              },
             },
+            additionalProperties: { type: 'string', format: 'binary' },
           },
-          additionalProperties: { type: 'string', format: 'binary' },
         },
-      ],
+      },
     },
   })
   @ApiResponse({

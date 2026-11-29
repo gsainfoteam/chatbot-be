@@ -1,4 +1,4 @@
-import { MessageRole } from '../../common/dto/chat-message-input.dto';
+import { widgetHistory } from '../../platform-chat/widget-history';
 import {
   Injectable,
   Logger,
@@ -29,6 +29,8 @@ export class GenerationWorker
   private timer?: NodeJS.Timeout;
   private ticking?: Promise<void>;
   private stopping = false;
+  private drainExpired = false;
+  private readonly stopTasks = new Set<() => void>();
   private readonly tasks = new Set<Promise<void>>();
   constructor(
     private readonly repository: GenerationRepository,
@@ -61,7 +63,7 @@ export class GenerationWorker
     // Bound simultaneous image/model workloads on each process.
     while (!this.stopping && this.tasks.size < 4) {
       const claimed = await this.repository.claim(this.owner);
-      if (!claimed) break;
+      if (!claimed || this.drainExpired) break;
       const task = this.run(claimed).finally(() => {
         this.tasks.delete(task);
       });
@@ -71,9 +73,28 @@ export class GenerationWorker
   async beforeApplicationShutdown() {
     this.stopping = true;
     clearInterval(this.timer);
-    await this.ticking;
-    // Heartbeats keep running during drain; the admission deadline bounds this wait.
-    await Promise.allSettled([...this.tasks]);
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      // Bound the entire drain, including database calls that may never settle.
+      await Promise.race([
+        (async () => {
+          await this.ticking;
+          await Promise.allSettled([...this.tasks]);
+        })(),
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(() => {
+            this.drainExpired = true;
+            for (const stop of this.stopTasks) stop();
+            this.logger.warn(
+              'Generation drain exceeded 310 seconds; remaining jobs will expire by lease',
+            );
+            resolve();
+          }, 310000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
   private async run(
     claimed: NonNullable<Awaited<ReturnType<GenerationRepository['claim']>>>,
@@ -114,6 +135,13 @@ export class GenerationWorker
           heartbeatBusy = false;
         });
     }, 1000);
+    const stop = () => {
+      abortCode = 'SERVER_INTERRUPTED';
+      clearTimeout(timeout);
+      clearInterval(heartbeat);
+      controller.abort();
+    };
+    this.stopTasks.add(stop);
     let steps = Promise.resolve();
     let stepError: unknown;
     const publish = async (
@@ -181,23 +209,7 @@ export class GenerationWorker
             localConversationId: row.sessionId,
             question: work.question,
             images: work.images.map((i) => ({ id: i.id })),
-            history: history
-              .reverse()
-              .filter(
-                (m) =>
-                  m.role === MessageRole.USER ||
-                  m.role === MessageRole.ASSISTANT,
-              )
-              .map((m) => ({
-                id: m.id,
-                role: m.role as 'user' | 'assistant',
-                content:
-                  m.content +
-                  (typeof m.metadata?.platform?.imageSummary === 'string'
-                    ? '\n[이전 이미지 요약]\n' +
-                      m.metadata.platform.imageSummary
-                    : ''),
-              })),
+            history: widgetHistory(history),
           },
           work.images,
           usage,
@@ -246,13 +258,13 @@ export class GenerationWorker
           () => {
             firstTokenMs ??= Date.now() - started;
           },
+          (observed) => {
+            usage.prompt_tokens += observed.prompt_tokens;
+            usage.completion_tokens += observed.completion_tokens;
+            usage.total_tokens += observed.total_tokens;
+          },
         );
         if (!result.accumulatedContent.trim()) throw new Error('Empty answer');
-        if (result.usage) {
-          usage.prompt_tokens += result.usage.prompt_tokens;
-          usage.completion_tokens += result.usage.completion_tokens;
-          usage.total_tokens += result.usage.total_tokens;
-        }
         const answered =
           generated.referencedDocumentCount > 0 &&
           !isNoAnswerResponse(result.accumulatedContent);
@@ -332,6 +344,7 @@ export class GenerationWorker
         );
       }
     } finally {
+      this.stopTasks.delete(stop);
       clearTimeout(timeout);
       clearInterval(heartbeat);
       controller.abort();

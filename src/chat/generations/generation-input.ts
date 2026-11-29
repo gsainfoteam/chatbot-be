@@ -31,7 +31,7 @@ export function parseGenerationInput(
   if (
     typeof p.clientRequestId !== 'string' ||
     !isUUID(p.clientRequestId) ||
-    !['chat', 'regenerate'].includes(String(p.kind))
+    (p.kind !== 'chat' && p.kind !== 'regenerate')
   )
     throw new BadRequestException(
       'clientRequestId (UUID) and kind are required',
@@ -69,7 +69,7 @@ export function parseGenerationInput(
     throw new BadRequestException('Duplicate image ID');
   return {
     clientRequestId: p.clientRequestId.toLowerCase(),
-    kind: p.kind as GenerationInput['kind'],
+    kind: p.kind,
     question: parsed.question,
     ...(p.originalAnswerMessageId
       ? {

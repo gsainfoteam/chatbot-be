@@ -102,6 +102,10 @@ export class AnswerOutputFilter {
         }
         if (suffix[close + 1] === '(') {
           const end = suffix.indexOf(')', close + 2);
+          if (newline >= 0 && (end < 0 || newline < end)) {
+            i += newline - 1;
+            continue;
+          }
           if (end < 0) {
             cut = i;
             candidate = 'link';
@@ -160,7 +164,9 @@ export class AnswerOutputFilter {
     const replacements: string[] = [];
     const link = (source: ExternalSource): string => {
       this.cited.add(source.url);
-      const title = source.title.replace(/[[\]\\\r\n]/g, ' ');
+      const title = source.title
+        .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
+        .replace(/[[\]\\\r\n]/g, ' ');
       const url = source.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
       replacements.push(`[${title}](${url})`);
       return `\ue000${replacements.length - 1}\ue000`;
@@ -171,6 +177,8 @@ export class AnswerOutputFilter {
         const source = this.sources[Number(id) - 1];
         return source ? link(source) : '';
       });
+    // A newline terminates a malformed link; keep later paragraphs streamable.
+    result = result.replace(/\[([^\]\n]*)\]\([^\n)]*(?=\n)/g, '$1');
     result = result.replace(
       /\[([^\]\n]*)\]\(([^\n)]*)\)/g,
       (_, label: string, url: string) => {

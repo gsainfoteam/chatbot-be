@@ -123,3 +123,29 @@ describe('low-latency incremental output', () => {
     ).not.toContain('https');
   });
 });
+
+describe('malformed links and citation privacy', () => {
+  it.each(['[안내](문서\n정상 문단입니다.', '[안내](문서\n정상 문단)입니다.'])(
+    'preserves the paragraph after an unclosed link across every chunk boundary',
+    (text) => {
+      for (let at = 0; at <= text.length; at++) {
+        const filter = new AnswerOutputFilter();
+        const result =
+          filter.push(text.slice(0, at)) +
+          filter.push(text.slice(at)) +
+          filter.push('', true);
+        expect(result).toBe(text.replace('[안내](문서', '안내'));
+      }
+    },
+  );
+  it('masks student IDs in citation labels without altering URLs or attribution', () => {
+    const filter = new AnswerOutputFilter([
+      { ...source, title: '선발 20231234 안내' },
+    ]);
+    const result = filter.push('[cite:1]', true);
+    expect(result).not.toContain('20231234');
+    expect(result).toContain('학번 가림');
+    expect(result).toContain('](' + source.url + ')');
+    expect(filter.usedSources()).toHaveLength(1);
+  });
+});

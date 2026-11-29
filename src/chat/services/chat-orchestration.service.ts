@@ -641,7 +641,7 @@ export class ChatOrchestrationService {
           const content =
             scope.reason === 'unavailable' ? SCOPE_UNAVAILABLE : SCOPE_REFUSAL;
           const stream = Readable.from([
-            `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           ]);
           return {
             stream,

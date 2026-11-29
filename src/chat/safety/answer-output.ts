@@ -36,6 +36,10 @@ export function citationInstructions(sources: ExternalSource[]): string {
 /** Holds incomplete numbers, links and citations across provider SSE chunk boundaries. */
 export class AnswerOutputFilter {
   private pending = '';
+  private unicodeTail = '';
+  private discarding: 'number' | 'link' | null = null;
+  private heldSince: number | null = null;
+  readonly metrics = { maxPendingChars: 0, heldMs: 0 };
   private readonly cited = new Set<string>();
   readonly sources: ExternalSource[];
   constructor(sources: ExternalSource[] = []) {
@@ -43,32 +47,112 @@ export class AnswerOutputFilter {
   }
 
   push(text: string, final = false): string {
-    this.pending += text
+    let raw = this.unicodeTail + text;
+    this.unicodeTail = '';
+    if (!final && /[\ud800-\udbff]$/.test(raw)) {
+      this.unicodeTail = raw.slice(-1);
+      raw = raw.slice(0, -1);
+    }
+    let incoming = raw
       .normalize('NFKC')
       .replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
-    let cut = final
-      ? this.pending.length
-      : Math.max(0, this.pending.length - 128);
-    if (!final) {
-      // Never split a number-like run (including international and spaced numbers).
-      for (const match of this.pending.matchAll(/[+\d][\d\s().+-]*/g)) {
-        if (match.index < cut && match.index + match[0].length > cut)
-          cut = match.index;
+    if (this.discarding) {
+      const end =
+        this.discarding === 'number'
+          ? incoming.search(/[^\d\s().+-]/)
+          : incoming.indexOf('\n');
+      if (end < 0) {
+        if (final) this.discarding = null;
+        return '';
       }
-      for (const match of this.pending.matchAll(
-        /\[[^\]\n]*\](?:\([^\n)]*\)?)?|\[[^\]\n]*$|https?:\/\/\S*/g,
-      )) {
-        if (match.index < cut && match.index + match[0].length > cut)
-          cut = match.index;
-      }
+      incoming = incoming.slice(end);
+      this.discarding = null;
     }
-    // A malformed unclosed link or numeric run cannot grow memory indefinitely.
-    if (!final && !cut && this.pending.length > 8192) {
-      this.pending = '';
-      return '[안전하게 표시할 수 없는 긴 항목 생략]';
+    this.pending += incoming;
+    let cut = this.pending.length;
+    let candidate: 'number' | 'link' | null = null;
+    // Only retain tokens whose interpretation can change with the next chunk.
+    for (let i = 0; i < this.pending.length; i++) {
+      const suffix = this.pending.slice(i);
+      if (/[+\d]/.test(this.pending[i])) {
+        const run = /^[+\d][\d\s().+-]*/.exec(suffix)![0];
+        if (i + run.length === this.pending.length && !final) {
+          cut = i;
+          candidate = 'number';
+          break;
+        }
+        i += run.length - 1;
+      } else if (this.pending[i] === '[') {
+        const citation = /^\[cite:\d+\]/.exec(suffix);
+        if (citation) {
+          i += citation[0].length - 1;
+          continue;
+        }
+        const close = suffix.indexOf(']');
+        const newline = suffix.indexOf('\n');
+        if (newline >= 0 && (close < 0 || newline < close)) continue;
+        if (close === suffix.length - 1 && final) {
+          i += close;
+          continue;
+        }
+        if (close < 0 || close === suffix.length - 1) {
+          cut = i;
+          candidate = 'link';
+          break;
+        }
+        if (suffix[close + 1] === '(') {
+          const end = suffix.indexOf(')', close + 2);
+          if (newline >= 0 && (end < 0 || newline < end)) {
+            i += newline - 1;
+            continue;
+          }
+          if (end < 0) {
+            cut = i;
+            candidate = 'link';
+            break;
+          }
+          i += end;
+        } else i += close;
+      } else if (this.pending[i] === 'h') {
+        if (
+          (!final || suffix.length >= 4) &&
+          ['http://', 'https://'].some((prefix) => prefix.startsWith(suffix))
+        ) {
+          cut = i;
+          candidate = 'link';
+          break;
+        }
+        const url = /^https?:\/\/[^\s<>\]]*/.exec(suffix);
+        if (url) {
+          if (i + url[0].length === this.pending.length && !final) {
+            cut = i;
+            candidate = 'link';
+            break;
+          }
+          i += url[0].length - 1;
+        }
+      }
     }
     const ready = this.pending.slice(0, cut);
     this.pending = this.pending.slice(cut);
+    this.metrics.maxPendingChars = Math.max(
+      this.metrics.maxPendingChars,
+      this.pending.length,
+    );
+    if (this.heldSince !== null && (!this.pending || final)) {
+      this.metrics.heldMs += Date.now() - this.heldSince;
+      this.heldSince = null;
+    }
+    if (this.pending && this.heldSince === null) this.heldSince = Date.now();
+    if (final && this.pending) {
+      this.pending = '';
+      return this.render(ready) + '[미완성 항목 생략]';
+    }
+    if (this.pending.length > 8192) {
+      this.pending = '';
+      this.discarding = candidate;
+      return this.render(ready) + '[안전하게 표시할 수 없는 긴 항목 생략]';
+    }
     return this.render(ready);
   }
 
@@ -80,7 +164,9 @@ export class AnswerOutputFilter {
     const replacements: string[] = [];
     const link = (source: ExternalSource): string => {
       this.cited.add(source.url);
-      const title = source.title.replace(/[[\]\\\r\n]/g, ' ');
+      const title = source.title
+        .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
+        .replace(/[[\]\\\r\n]/g, ' ');
       const url = source.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
       replacements.push(`[${title}](${url})`);
       return `\ue000${replacements.length - 1}\ue000`;
@@ -91,6 +177,8 @@ export class AnswerOutputFilter {
         const source = this.sources[Number(id) - 1];
         return source ? link(source) : '';
       });
+    // A newline terminates a malformed link; keep later paragraphs streamable.
+    result = result.replace(/\[([^\]\n]*)\]\([^\n)]*(?=\n)/g, '$1');
     result = result.replace(
       /\[([^\]\n]*)\]\(([^\n)]*)\)/g,
       (_, label: string, url: string) => {
@@ -102,7 +190,14 @@ export class AnswerOutputFilter {
       const source = this.sources.find((s) => s.url === url);
       return source ? link(source) : '[확인되지 않은 링크 생략]';
     });
-    result = maskPersonalInfo(result).replace(/\[cite:[^\]\n]*(?:\]|$)/g, '');
+    // A future chunk may turn one student ID into a list. Stream conservatively:
+    // mask every student-ID-shaped number, including ambiguous dates/document IDs.
+    result = result.replace(/[+\d][\d\s().+-]*/g, (run) =>
+      maskPersonalInfo(run),
+    );
+    result = maskPersonalInfo(result)
+      .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
+      .replace(/\[cite:[^\]\n]*(?:\]|$)/g, '');
     return result.replace(
       /\ue000(\d+)\ue000/g,
       (_, i: string) => replacements[Number(i)] ?? '',

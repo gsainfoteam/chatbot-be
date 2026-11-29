@@ -10,6 +10,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          # Passwordless auth is only for this disposable CI database.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: generation_tests
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     permissions:
       contents: read
       packages: read
@@ -40,4 +56,6 @@ jobs:
         run: bun run test:unit
 
       - name: Run e2e tests
-        run: bun run test:e2e
+        run: bun run test:e2e --runInBand
+        env:
+          GENERATION_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/generation_tests

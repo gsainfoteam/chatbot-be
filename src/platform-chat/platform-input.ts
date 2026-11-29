@@ -112,12 +112,8 @@ export function parsePlatformPayload(
   return { localConversationId, question, history, images };
 }
 
-export async function readPlatformInput(
-  req: FastifyRequest,
-  regeneration = false,
-  widgetSessionId?: string,
-): Promise<{
-  input: PlatformChatInput;
+export async function readImageRequest(req: FastifyRequest): Promise<{
+  payload: unknown;
   files: PlatformImageFile[];
 }> {
   const files: PlatformImageFile[] = [];
@@ -180,13 +176,7 @@ export async function readPlatformInput(
           HttpStatus.PAYLOAD_TOO_LARGE,
         );
     }
-    const input = parsePlatformPayload(payload, regeneration, widgetSessionId);
-    if (
-      files.length !== input.images.length ||
-      input.images.some((ref) => !files.some((f) => f.id === ref.id))
-    )
-      return bad('Image manifest does not match files');
-    return { input, files };
+    return { payload, files };
   } catch (error) {
     files.length = 0;
     const code = (error as { code?: string }).code ?? '';
@@ -197,4 +187,19 @@ export async function readPlatformInput(
       );
     throw error;
   }
+}
+
+export async function readPlatformInput(
+  req: FastifyRequest,
+  regeneration = false,
+  widgetSessionId?: string,
+) {
+  const { payload, files } = await readImageRequest(req);
+  const input = parsePlatformPayload(payload, regeneration, widgetSessionId);
+  if (
+    files.length !== input.images.length ||
+    input.images.some((ref) => !files.some((file) => file.id === ref.id))
+  )
+    return bad('Image manifest does not match files');
+  return { input, files };
 }

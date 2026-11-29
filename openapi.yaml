@@ -370,6 +370,276 @@ paths:
 # ----------------------------
 # Components
 # ----------------------------
+  /api/v1/widget/generations:
+    post:
+      description: clientRequestId로 멱등 접수. 이미지 작업은 검증·공유 저장 완료 후 응답합니다. 재연결 시에는 이미지가 필요 없습니다.
+      operationId: GenerationController_create
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required:
+                    - clientRequestId
+                    - kind
+                  properties:
+                    clientRequestId:
+                      type: string
+                      format: uuid
+                    kind:
+                      type: string
+                      enum:
+                        - chat
+                        - regenerate
+                    question:
+                      type: string
+                      maxLength: 4000
+                    originalAnswerMessageId:
+                      type: string
+                      format: uuid
+                    images:
+                      type: array
+                      maxItems: 3
+                      items:
+                        type: object
+                        required:
+                          - id
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+                - type: object
+                  required:
+                    - payload
+                  properties:
+                    payload:
+                      type: string
+                      description: >-
+                        JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}.
+                        각 첨부는 image_<UUID> 파일 필드로 전송합니다.
+                  additionalProperties:
+                    type: string
+                    format: binary
+          multipart/form-data:
+            schema:
+              oneOf:
+                - type: object
+                  required:
+                    - clientRequestId
+                    - kind
+                  properties:
+                    clientRequestId:
+                      type: string
+                      format: uuid
+                    kind:
+                      type: string
+                      enum:
+                        - chat
+                        - regenerate
+                    question:
+                      type: string
+                      maxLength: 4000
+                    originalAnswerMessageId:
+                      type: string
+                      format: uuid
+                    images:
+                      type: array
+                      maxItems: 3
+                      items:
+                        type: object
+                        required:
+                          - id
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+                - type: object
+                  required:
+                    - payload
+                  properties:
+                    payload:
+                      type: string
+                      description: >-
+                        JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}.
+                        각 첨부는 image_<UUID> 파일 필드로 전송합니다.
+                  additionalProperties:
+                    type: string
+                    format: binary
+      responses:
+        '200':
+          description: 이미 접수한 작업 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationSnapshotDto'
+        '202':
+          description: 신규 작업 스냅샷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationSnapshotDto'
+        '400':
+          description: 잘못된 입력 또는 이벤트 커서
+        '401':
+          description: 유효한 동일 위젯 세션 토큰 필요
+        '404':
+          description: 현재 세션에 속하는 작업 없음
+        '409':
+          description: IDEMPOTENCY_CONFLICT
+        '410':
+          description: 'GENERATION_EXPIRED: 복구 기간 만료, 메시지 ID로 기존 기록 확인'
+        '429':
+          description: Retry-After 헤더만큼 대기 후 같은 요청 ID/이벤트 커서로 재시도
+      security:
+        - widgetSessionAuth: []
+      summary: 접속 수명과 독립적인 질문/재생성 접수
+      tags:
+        - Widget Generations
+  /api/v1/widget/generations/by-request/{clientRequestId}:
+    get:
+      operationId: GenerationController_byRequest
+      parameters:
+        - name: clientRequestId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationSnapshotDto'
+        '400':
+          description: 잘못된 입력 또는 이벤트 커서
+        '401':
+          description: 유효한 동일 위젯 세션 토큰 필요
+        '404':
+          description: 현재 세션에 속하는 작업 없음
+        '410':
+          description: 'GENERATION_EXPIRED: 복구 기간 만료, 메시지 ID로 기존 기록 확인'
+        '429':
+          description: Retry-After 헤더만큼 대기 후 같은 요청 ID/이벤트 커서로 재시도
+      security:
+        - widgetSessionAuth: []
+      summary: 접수 응답을 잃은 요청 복구
+      tags:
+        - Widget Generations
+  /api/v1/widget/generations/{generationId}:
+    get:
+      operationId: GenerationController_get
+      parameters:
+        - name: generationId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationSnapshotDto'
+        '400':
+          description: 잘못된 입력 또는 이벤트 커서
+        '401':
+          description: 유효한 동일 위젯 세션 토큰 필요
+        '404':
+          description: 현재 세션에 속하는 작업 없음
+        '410':
+          description: 'GENERATION_EXPIRED: 복구 기간 만료, 메시지 ID로 기존 기록 확인'
+        '429':
+          description: Retry-After 헤더만큼 대기 후 같은 요청 ID/이벤트 커서로 재시도
+      security:
+        - widgetSessionAuth: []
+      summary: 한 이벤트 시점의 누적 답변·출처·상태 조회
+      tags:
+        - Widget Generations
+  /api/v1/widget/generations/{generationId}/cancel:
+    post:
+      operationId: GenerationController_cancel
+      parameters:
+        - name: generationId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationSnapshotDto'
+        '400':
+          description: 잘못된 입력 또는 이벤트 커서
+        '401':
+          description: 유효한 동일 위젯 세션 토큰 필요
+        '404':
+          description: 현재 세션에 속하는 작업 없음
+        '410':
+          description: 'GENERATION_EXPIRED: 복구 기간 만료, 메시지 ID로 기존 기록 확인'
+        '429':
+          description: Retry-After 헤더만큼 대기 후 같은 요청 ID/이벤트 커서로 재시도
+      security:
+        - widgetSessionAuth: []
+      summary: 멱등적인 명시적 생성 중지
+      tags:
+        - Widget Generations
+  /api/v1/widget/generations/{generationId}/events:
+    get:
+      description: id는 작업 내 단조 증가 정수. after 또는 Last-Event-ID보다 큰 이벤트만 전송합니다. EOF는 완료 신호가 아닙니다.
+      operationId: GenerationController_events
+      parameters:
+        - name: generationId
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          description: after와 함께 전송하면 같은 정수여야 합니다.
+          required: false
+          schema:
+            type: string
+        - name: after
+          required: false
+          in: query
+          schema:
+            type: number
+      responses:
+        '200':
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |+
+                id: 3
+                event: content
+                data: {"generationId":"UUID","delta":"안내입니다."}
+
+          description: ''
+        '400':
+          description: 잘못된 입력 또는 이벤트 커서
+        '401':
+          description: 유효한 동일 위젯 세션 토큰 필요
+        '404':
+          description: 현재 세션에 속하는 작업 없음
+        '410':
+          description: EVENTS_EXPIRED (SSE 시작 전)
+        '429':
+          description: Retry-After 헤더만큼 대기 후 같은 요청 ID/이벤트 커서로 재시도
+      security:
+        - widgetSessionAuth: []
+      summary: 저장된 이벤트 재생 및 실시간 SSE 구독
+      tags:
+        - Widget Generations
+
 components:
   securitySchemes:
     bearerAuth:
@@ -383,6 +653,152 @@ components:
       description: "위젯 세션 토큰 (Widget Client)"
 
   schemas:
+    GenerationSourceDto:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - document
+            - notice
+            - web
+            - image
+        title:
+          type: string
+        url:
+          type: string
+          description: 검증된 외부 URL 또는 인증된 리소스 API의 루트 상대 URL
+        official:
+          type: boolean
+      required:
+        - id
+        - kind
+        - title
+        - url
+    GenerationStepDto:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        label:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+            - done
+            - failed
+        thought:
+          type: string
+        resultCount:
+          type: number
+      required:
+        - id
+        - kind
+        - label
+        - status
+    GenerationErrorDto:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+            - GENERATION_TIMEOUT
+            - PROVIDER_ERROR
+            - SERVER_INTERRUPTED
+        message:
+          type: string
+      required:
+        - code
+        - message
+    GenerationSnapshotDto:
+      type: object
+      properties:
+        generationId:
+          type: string
+          format: uuid
+        clientRequestId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - chat
+            - regenerate
+        originalAnswerMessageId:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+            - cancelling
+            - completed
+            - failed
+            - cancelled
+        userMessageId:
+          type: string
+          format: uuid
+          nullable: true
+        answerMessageId:
+          type: string
+          format: uuid
+          nullable: true
+        text:
+          type: string
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/GenerationSourceDto'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/GenerationStepDto'
+        lastEventId:
+          type: number
+          minimum: 0
+        error:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/GenerationErrorDto'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+        - generationId
+        - clientRequestId
+        - kind
+        - originalAnswerMessageId
+        - status
+        - userMessageId
+        - answerMessageId
+        - text
+        - sources
+        - steps
+        - lastEventId
+        - error
+        - createdAt
+        - updatedAt
+        - finishedAt
+        - expiresAt
+
     # --- Admin Auth ---
     AdminLoginRequest:
       type: object

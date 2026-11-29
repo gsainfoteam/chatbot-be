@@ -14,6 +14,7 @@ describe('streamed answer privacy and citations', () => {
       '+82 10 1234 5678',
       '010 1234 5678',
       '０１０－１２３４－５６７８',
+      '𝟘𝟙𝟘-𝟙𝟚𝟛𝟜-𝟝𝟞𝟟𝟠',
       '010\u200b-1234\u200b-5678',
     ]) {
       const text = '담당자 ' + phone + ' 입니다. ' + '후속 설명 '.repeat(60);
@@ -57,5 +58,68 @@ describe('streamed answer privacy and citations', () => {
     expect(
       safeSources([{ ...source, title: '연락 010-1234-5678' }])[0].title,
     ).not.toContain('010-1234');
+  });
+});
+
+describe('low-latency incremental output', () => {
+  it.each(['math', 'path', 'with', '[일반 텍스트]'])(
+    'preserves ordinary terminal text %s',
+    (text) => {
+      const f = new AnswerOutputFilter();
+      expect([...text].map((c) => f.push(c)).join('') + f.push('', true)).toBe(
+        text,
+      );
+    },
+  );
+  it('releases a short ordinary sentence immediately', () => {
+    expect(
+      new AnswerOutputFilter().push('안녕하세요. 바로 안내해 드릴게요.'),
+    ).toBe('안녕하세요. 바로 안내해 드릴게요.');
+  });
+  it.each([
+    '연락 900101-1234567 입니다.',
+    'abc900101-1234567def',
+    'abc20231234def',
+    '연락 +82 (0)10 1234 5678 입니다.',
+    '명단 20231234, 별도 설명을 아주 길게 합니다. '.repeat(5) +
+      '20231235, 20231236 입니다.',
+    '일정 [cite:1] 안내입니다.',
+    '링크 [학교](https://unverified.example/path) 안내입니다.',
+    '링크 https://unverified.example/path 안내입니다.',
+    '링크 [학교](https://ziggle.gistory.me/notice/42) 안내입니다.',
+  ])(
+    'is invariant under every two-chunk split and character chunks: %s',
+    (text) => {
+      const render = (chunks: string[]) => {
+        const filter = new AnswerOutputFilter([source]);
+        return (
+          chunks.map((c) => filter.push(c)).join('') + filter.push('', true)
+        );
+      };
+      const expected = render([text]);
+      for (let at = 0; at <= text.length; at++)
+        expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+      expect(render([...text])).toBe(expected);
+      expect(expected).not.toMatch(
+        /900101|1234.?5678|2023123[456]|unverified\.example/,
+      );
+    },
+  );
+  it('conservatively masks even a single student-ID candidate before a later list exists', () => {
+    const f = new AnswerOutputFilter();
+    expect(f.push('학번 20231234 입니다.')).toBe('학번 [학번 가림] 입니다.');
+  });
+  it('bounds unclosed tokens and suppresses their continuation until a safe boundary', () => {
+    const f = new AnswerOutputFilter();
+    const output =
+      f.push('https://' + 'a'.repeat(9000)) +
+      f.push('secret.example/path') +
+      f.push('\n일반 문장.') +
+      f.push('', true);
+    expect(output).toBe('[안전하게 표시할 수 없는 긴 항목 생략]\n일반 문장.');
+    const unclosed = new AnswerOutputFilter();
+    expect(
+      unclosed.push('[링크](https://bad') + unclosed.push('', true),
+    ).not.toContain('https');
   });
 });

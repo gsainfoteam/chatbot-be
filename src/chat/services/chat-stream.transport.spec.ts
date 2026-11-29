@@ -67,7 +67,9 @@ describe('ChatStreamTransport', () => {
     expect(reply.raw.writeHead).toHaveBeenCalledWith(
       200,
       expect.objectContaining({
-        'Content-Type': 'text/event-stream',
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no',
         'Access-Control-Allow-Origin': 'http://localhost:5173',
         'Access-Control-Allow-Credentials': 'true',
       }),

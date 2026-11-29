@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><title>Generation reconnect test</title>
+  <h1>새로고침 복구 검증</h1>
+  <button id="start">질문 접수</button
+  ><button id="reload">새로고침</button
+  ><button id="cancel">생성 중지</button>
+  <p id="status">대기</p>
+  <p id="identity"></p>
+  <pre id="answer"></pre>
+  <pre id="checks"></pre>
+  <script>
+    const root = '/api/v1/widget/generations';
+    const headers = {
+      Authorization: 'Bearer __TOKEN__',
+      'Content-Type': 'application/json',
+    };
+    let snapshot,
+      last = 0;
+    const status = document.querySelector('#status'),
+      answer = document.querySelector('#answer');
+    const key = 'generation-browser-request';
+    async function api(path, method = 'GET', body) {
+      const r = await fetch(root + path, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!r.ok) throw Error(r.status + ' ' + (await r.text()));
+      return r.json();
+    }
+    function apply(s) {
+      snapshot = s;
+      last = s.lastEventId;
+      status.textContent = s.status;
+      answer.textContent = s.text;
+      document.querySelector('#identity').textContent = s.generationId;
+      document.querySelector('#checks').textContent = JSON.stringify({
+        clientRequestId: s.clientRequestId,
+        userMessageId: s.userMessageId,
+        answerMessageId: s.answerMessageId,
+        lastEventId: last,
+      });
+    }
+    async function subscribe() {
+      const response = await fetch(
+        root + '/' + snapshot.generationId + '/events?after=' + last,
+        { headers },
+      );
+      const reader = response.body.getReader();
+      let buffer = '';
+      const decoder = new TextDecoder();
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let end;
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const fields = Object.fromEntries(
+            block.split('\n').map((l) => {
+              const i = l.indexOf(':');
+              return [l.slice(0, i), l.slice(i + 1).trimStart()];
+            }),
+          );
+          if (!fields.id || Number(fields.id) <= last) continue;
+          last = Number(fields.id);
+          const data = JSON.parse(fields.data);
+          if (fields.event === 'content') answer.textContent += data.delta;
+          if (fields.event === 'status') status.textContent = data.status;
+          if (['completed', 'failed', 'cancelled'].includes(fields.event))
+            apply(await api('/' + snapshot.generationId));
+        }
+      }
+    }
+    async function restore() {
+      const request = localStorage.getItem(key);
+      if (!request) return;
+      apply(await api('/by-request/' + request));
+      if (!['completed', 'failed', 'cancelled'].includes(snapshot.status))
+        await subscribe();
+    }
+    document.querySelector('#start').onclick = async () => {
+      const clientRequestId = crypto.randomUUID();
+      localStorage.setItem(key, clientRequestId);
+      apply(
+        await api('', 'POST', {
+          clientRequestId,
+          kind: 'chat',
+          question: '브라우저 복구 검증',
+        }),
+      );
+      await subscribe();
+    };
+    document.querySelector('#reload').onclick = () => location.reload();
+    document.querySelector('#cancel').onclick = async () =>
+      apply(await api('/' + snapshot.generationId + '/cancel', 'POST', {}));
+    restore().catch((e) => (status.textContent = e.message));
+  </script>
+</html>

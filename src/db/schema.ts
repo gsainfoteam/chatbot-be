@@ -903,3 +903,110 @@ export type NoticeQuestionIngestion =
   typeof noticeQuestionIngestions.$inferSelect;
 export type NewNoticeQuestionIngestion =
   typeof noticeQuestionIngestions.$inferInsert;
+
+// Recovery snapshots and append-only public events share the same row lock/transaction.
+export const chatGenerations = pgTable(
+  'chat_generations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    clientRequestId: uuid('client_request_id').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    kind: text('kind').$type<'chat' | 'regenerate'>().notNull(),
+    originalAnswerMessageId: uuid('original_answer_message_id'),
+    status: text('status')
+      .$type<import('../chat/generations/generation.types').GenerationStatus>()
+      .notNull()
+      .default('queued'),
+    userMessageId: uuid('user_message_id'),
+    answerMessageId: uuid('answer_message_id'),
+    text: text('text').notNull().default(''),
+    sources: jsonb('sources')
+      .$type<
+        import('../chat/generations/generation.types').GenerationSource[]
+      >()
+      .notNull()
+      .default([]),
+    steps: jsonb('steps')
+      .$type<import('../chat/agent/agent.types').AgentStep[]>()
+      .notNull()
+      .default([]),
+    lastEventId: integer('last_event_id').notNull().default(0),
+    error:
+      jsonb('error').$type<
+        import('../chat/generations/generation.types').GenerationError
+      >(),
+    owner: uuid('owner'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    deadline: timestamp('deadline', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    eventsExpireAt: timestamp('events_expire_at', { withTimezone: true }),
+    purged: boolean('purged').notNull().default(false),
+    eventsPurged: boolean('events_purged').notNull().default(false),
+  },
+  (table) => ({
+    requestUnique: uniqueIndex('chat_generations_request_unique').on(
+      table.sessionId,
+      table.clientRequestId,
+    ),
+    activeSession: uniqueIndex('chat_generations_active_session')
+      .on(table.sessionId)
+      .where(sql`${table.status} in ('queued', 'running', 'cancelling')`),
+    queue: index('chat_generations_queue_idx').on(
+      table.status,
+      table.createdAt,
+    ),
+    lease: index('chat_generations_lease_idx').on(table.leaseUntil),
+    expiry: index('chat_generations_expiry_idx').on(table.expiresAt),
+    validStatus: check(
+      'chat_generations_status_check',
+      sql`${table.status} in ('queued', 'running', 'cancelling', 'completed', 'failed', 'cancelled')`,
+    ),
+    validKind: check(
+      'chat_generations_kind_check',
+      sql`${table.kind} in ('chat', 'regenerate')`,
+    ),
+  }),
+);
+// Keeping images off the snapshot row avoids reading multi-MiB data on SSE polls.
+export const chatGenerationInputs = pgTable('chat_generation_inputs', {
+  generationId: uuid('generation_id')
+    .primaryKey()
+    .references(() => chatGenerations.id, { onDelete: 'cascade' }),
+  work: jsonb('work')
+    .$type<import('../chat/generations/generation.types').GenerationWork>()
+    .notNull(),
+});
+export const chatGenerationEvents = pgTable(
+  'chat_generation_events',
+  {
+    generationId: uuid('generation_id')
+      .notNull()
+      .references(() => chatGenerations.id, { onDelete: 'cascade' }),
+    eventId: integer('event_id').notNull(),
+    type: text('type')
+      .$type<
+        import('../chat/generations/generation.types').GenerationEventType
+      >()
+      .notNull(),
+    data: jsonb('data').$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => ({
+    eventUnique: uniqueIndex('chat_generation_events_id_unique').on(
+      table.generationId,
+      table.eventId,
+    ),
+  }),
+);

@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import {
   BadRequestException,
   HttpException,
@@ -38,6 +39,7 @@ export interface AnswerRegenerationTarget {
   originalMessageId: string;
   historyBefore: Date;
   userMetadata?: Record<string, unknown>;
+  userMessageId: string;
 }
 
 @Trace()
@@ -267,10 +269,18 @@ export class ChatService {
   async createMessage(
     sessionId: string,
     dto: ChatMessageInputDto,
+    transaction?: Parameters<Parameters<Database['transaction']>[0]>[0],
   ): Promise<ChatMessageDto> {
+    const db = transaction ?? this.db;
+    const transact = <T>(
+      operation: (
+        tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+      ) => Promise<T>,
+    ) =>
+      transaction ? operation(transaction) : this.db.transaction(operation);
     // Check the question limit and insert in one transaction so concurrent requests cannot exceed it.
     if (dto.role === MessageRole.USER) {
-      return this.db.transaction(async (tx) => {
+      return transact(async (tx) => {
         await this.assertQuestionAllowed(sessionId, tx);
         const [message] = await tx
           .insert(messages)
@@ -288,7 +298,7 @@ export class ChatService {
     }
     // user 메시지는 total_answers 집계 대상이 아니므로 단순 insert.
     if (dto.role !== MessageRole.ASSISTANT) {
-      const [newMessage] = await this.db
+      const [newMessage] = await db
         .insert(messages)
         .values({
           sessionId,
@@ -305,7 +315,7 @@ export class ChatService {
     // "답변이 저장됐는데 집계만 실패" 하는 상태가 남지 않도록 한다.
     // 토큰 유무와 무관하게 답변이 저장되면 total_answers는 반드시 +1 된다.
     // (답변 재생성으로 새 assistant 메시지가 생기면 이 경로로 정상 +1 된다.)
-    return this.db.transaction(async (tx) => {
+    return transact(async (tx) => {
       const [newMessage] = await tx
         .insert(messages)
         .values({
@@ -425,11 +435,16 @@ export class ChatService {
     sessionId: string,
     messageId: string,
     validateOriginal?: (metadata: Record<string, unknown> | null) => void,
+    transaction?: Parameters<Parameters<Database['transaction']>[0]>[0],
   ): Promise<AnswerRegenerationTarget> {
-    return this.db.transaction(async (tx) => {
+    const operation = async (
+      tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+    ) => {
+      // Align raw postgres-js timestamp decoding with Drizzle's UTC mapping of
+      // timestamp-without-time-zone, including servers outside UTC.
       const target = this.firstRawRow(
         await tx.execute(sql`
-          SELECT m.id, m.role, m.created_at, m.metadata, f.rating
+          SELECT m.id, m.role, m.created_at AT TIME ZONE 'UTC' AS created_at, m.metadata, f.rating
           FROM messages m
           LEFT JOIN message_feedbacks f ON f.message_id = m.id
           WHERE m.id = ${messageId} AND m.session_id = ${sessionId}
@@ -485,6 +500,7 @@ export class ChatService {
       );
       const [previousUserMessage] = await tx
         .select({
+          id: messages.id,
           content: messages.content,
           createdAt: messages.createdAt,
           metadata: messages.metadata,
@@ -494,7 +510,10 @@ export class ChatService {
           and(
             eq(messages.sessionId, sessionId),
             eq(messages.role, 'user'),
-            lte(messages.createdAt, targetCreatedAt),
+            typeof metadata?.userMessageId === 'string' &&
+              isUUID(metadata.userMessageId)
+              ? eq(messages.id, metadata.userMessageId)
+              : lte(messages.createdAt, targetCreatedAt),
           ),
         )
         .orderBy(desc(messages.createdAt))
@@ -518,10 +537,14 @@ export class ChatService {
 
       return {
         question: previousUserMessage.content,
+        userMessageId: previousUserMessage.id,
         originalMessageId: messageId,
         historyBefore: previousUserMessage.createdAt,
         ...(userMetadata ? { userMetadata } : {}),
       };
-    });
+    };
+    return transaction
+      ? operation(transaction)
+      : this.db.transaction(operation);
   }
 }

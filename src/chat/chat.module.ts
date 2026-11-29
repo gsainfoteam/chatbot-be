@@ -1,3 +1,6 @@
+import { GenerationController } from './generations/generation.controller';
+import { GenerationRepository } from './generations/generation.repository';
+import { GenerationWorker } from './generations/generation.worker';
 import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { ChatController } from './chat.controller';
@@ -41,8 +44,15 @@ import { SearchWebTool } from './agent/tools/web/search-web.tool';
     UsageModule,
     UnansweredQuestionsModule,
   ],
-  controllers: [ChatController, PlatformAuthController, PlatformChatController],
+  controllers: [
+    GenerationController,
+    ChatController,
+    PlatformAuthController,
+    PlatformChatController,
+  ],
   providers: [
+    GenerationRepository,
+    GenerationWorker,
     ChatService,
     llmClientProvider,
     ResourceSelectionService,

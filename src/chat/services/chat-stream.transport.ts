@@ -54,14 +54,16 @@ export class ChatStreamTransport {
         : allowedOrigins[1];
 
     reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
       'Access-Control-Allow-Origin': corsOrigin,
       'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers':
+        'Content-Type, Authorization, Last-Event-ID',
     });
+    reply.raw.flushHeaders?.();
   }
 
   /**
@@ -150,6 +152,85 @@ export class ChatStreamTransport {
         } else out.destroy(error);
       });
     });
+  }
+
+  /** A transport-independent consumer: persistence backpressure never depends on an SSE subscriber. */
+  async consume(
+    stream: Readable,
+    output: AnswerOutputFilter,
+    onContent: (delta: string) => Promise<void>,
+    signal: AbortSignal,
+    onFirstToken?: () => void,
+  ): Promise<StreamConsumeResult> {
+    let buffer = '';
+    let accumulatedContent = '';
+    let model = '';
+    let usage: LlmUsage | null = null;
+    let done = false;
+    let incomplete = false;
+    const decoder = new StringDecoder('utf8');
+    const abort = () => stream.destroy(new Error('Generation aborted'));
+    signal.throwIfAborted();
+    signal.addEventListener('abort', abort, { once: true });
+    const emit = async (content: string) => {
+      if (!content) return;
+      signal.throwIfAborted();
+      await onContent(content);
+      accumulatedContent += content;
+    };
+    const line = async (raw: string) => {
+      if (!raw.startsWith('data:')) return;
+      const data = raw.slice(5).trim();
+      if (!data) return;
+      if (data === '[DONE]') {
+        done = true;
+        return;
+      }
+      if (done) throw new Error('Provider data after DONE');
+      const parsed = JSON.parse(data) as {
+        choices?: Array<{
+          delta?: { content?: string };
+          finish_reason?: string | null;
+        }>;
+        model?: string;
+        usage?: LlmUsage;
+        error?: unknown;
+      };
+      if (parsed.error) throw new Error('Provider error');
+      const choice = parsed.choices?.[0];
+      if (choice?.finish_reason && choice.finish_reason !== 'stop')
+        incomplete = true;
+      if (choice?.delta?.content) {
+        onFirstToken?.();
+        await emit(output.push(choice.delta.content));
+      }
+      if (parsed.model) model = parsed.model;
+      if (parsed.usage) usage = parsed.usage;
+    };
+    try {
+      for await (const chunk of stream) {
+        signal.throwIfAborted();
+        buffer += decoder.write(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string),
+        );
+        let newline: number;
+        while ((newline = buffer.indexOf('\n')) !== -1) {
+          await line(buffer.slice(0, newline));
+          buffer = buffer.slice(newline + 1);
+        }
+        if (buffer.length > 1024 * 1024)
+          throw new Error('Provider event too large');
+      }
+      buffer += decoder.end();
+      if (buffer.trim()) await line(buffer);
+      // EOF by itself is never success. Length/content-filter stops also fail.
+      if (!done || incomplete) throw new Error('Incomplete provider stream');
+      await emit(output.push('', true));
+      return { accumulatedContent, model, usage, completed: true };
+    } finally {
+      signal.removeEventListener('abort', abort);
+      if (!stream.destroyed) stream.destroy();
+    }
   }
 
   consumeAndForward(

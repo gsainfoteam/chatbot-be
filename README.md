@@ -69,6 +69,10 @@ $ cp .env.example .env
 
 ## Environment Variables
 
+`LLM_PROVIDER=letsur`에서 `OPEN_ROUTER_API_KEY`도 설정하면 Letsur 호출 오류(429, 인증 오류, 서버 오류, 네트워크 오류, 타임아웃 등) 시 OpenRouter로 한 번 재시도합니다. `OPEN_ROUTER_MODEL_LIGHT`, `OPEN_ROUTER_MODEL_NORMAL`, `OPEN_ROUTER_MODEL_HEAVY`로 각 용도의 대체 모델을 지정합니다. 미설정 모델은 `OPEN_ROUTER_MODEL` 또는 기존 기본값 `openai/gpt-4o-mini`를 사용합니다. 이미지와 도구 호출을 사용하는 용도에는 해당 기능을 지원하는 모델을 설정해야 합니다.
+
+폴백은 일반 LLM 호출과 스트리밍 요청 시작 실패에 적용합니다. 사용자 취소나 이미 반환된 스트림의 중간 오류에는 재실행하지 않으며, OpenRouter도 실패하면 기존 오류 처리를 따릅니다. 각 호출은 Letsur부터 시작하고 폴백 시 `[LLM_FALLBACK]` 로그를 남깁니다. Letsur/Vertex 전용 근거 메타데이터를 사용하는 Google 검색과 별도 임베딩 API는 이 폴백 대상이 아닙니다. `OPEN_ROUTER_API_KEY`가 없으면 기존 Letsur 단독 동작을 유지하며, `LLM_PROVIDER=openrouter`는 OpenRouter만 사용합니다.
+
 `.env` 파일에 다음 환경 변수를 설정하세요:
 
 ```env

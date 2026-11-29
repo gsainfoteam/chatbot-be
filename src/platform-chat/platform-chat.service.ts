@@ -169,7 +169,13 @@ export class PlatformChatService {
           ...this.messagesWithImages(input, images),
         ],
         this.llm.getModel('heavy'),
-        { temperature: 0, max_tokens: 8000, timeoutMs: 60000, signal },
+        {
+          modelType: 'heavy',
+          temperature: 0,
+          max_tokens: 8000,
+          timeoutMs: 60000,
+          signal,
+        },
       );
       addUsage(usage, result.usage);
       if (result.choices?.[0]?.finish_reason !== 'stop')
@@ -282,6 +288,7 @@ export class PlatformChatService {
         [],
         model,
         {
+          modelType: 'heavy',
           temperature: 0,
           max_tokens: 8000,
           timeoutMs: 60000,

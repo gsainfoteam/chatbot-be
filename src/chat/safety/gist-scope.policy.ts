@@ -88,6 +88,7 @@ export class GistScopePolicy {
           ],
           this.llm.getModel('light'),
           {
+            modelType: 'light',
             temperature: 0,
             max_tokens: 1000,
             timeoutMs: SCOPE_TIMEOUT_MS,

@@ -196,6 +196,7 @@ export class AgentLoopService {
       let message: LlmMessage | undefined;
       try {
         const response = await this.llmClient.callLLM(messages, model, {
+          modelType: this.config.modelTier,
           tools: toolDefinitions,
           tool_choice: 'auto',
           parallel_tool_calls: true,

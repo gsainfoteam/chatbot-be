@@ -13,6 +13,8 @@ import type {
 export const LLM_CLIENT = Symbol('LLM_CLIENT');
 
 export type LlmCallOptions = {
+  /** Preserve the tier when providers use different model IDs (or share IDs). */
+  modelType?: LlmModelType;
   temperature?: number;
   max_tokens?: number;
   /** axios request timeout in milliseconds (default 15000) */
@@ -44,7 +46,7 @@ export interface LlmClient {
     model?: string,
     options?: Pick<
       LlmCallOptions,
-      'temperature' | 'signal' | 'max_tokens' | 'timeoutMs'
+      'temperature' | 'signal' | 'max_tokens' | 'timeoutMs' | 'modelType'
     >,
   ): Promise<Readable>;
 

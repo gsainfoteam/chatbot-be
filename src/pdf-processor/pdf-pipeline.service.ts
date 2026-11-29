@@ -263,6 +263,7 @@ export class PdfPipelineService {
         [{ role: 'user', content }],
         model,
         {
+          modelType: 'normal',
           temperature: 0.2,
           max_tokens: 8000,
           timeoutMs: this.llmTimeoutMs,
@@ -354,6 +355,7 @@ export class PdfPipelineService {
         [{ role: 'user', content: `${prompt}\n\n${batchText}` }],
         model,
         {
+          modelType: 'normal',
           temperature: 0.2,
           max_tokens: 16000,
           timeoutMs: this.llmTimeoutMs,

@@ -1,7 +1,8 @@
 import { Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
-import { LLM_CLIENT } from './llm-client.interface';
+import { LLM_CLIENT, type LlmClient } from './llm-client.interface';
+import { FallbackLlmClient } from './fallback-llm.client';
 import { LetsurLlmService } from './letsur-llm.service';
 import { OpenRouterLlmService } from './open-router-llm.service';
 
@@ -26,14 +27,20 @@ export const llmClientProvider: Provider = {
   useFactory: (
     configService: ConfigService,
     httpService: HttpService,
-  ): LetsurLlmService | OpenRouterLlmService => {
+  ): LlmClient => {
     const provider = resolveLlmProviderName(
       configService.get<string>('LLM_PROVIDER'),
     );
     if (provider === 'openrouter') {
       return new OpenRouterLlmService(httpService, configService);
     }
-    return new LetsurLlmService(httpService, configService);
+    const primary = new LetsurLlmService(httpService, configService);
+    return configService.get<string>('OPEN_ROUTER_API_KEY')?.trim()
+      ? new FallbackLlmClient(
+          primary,
+          new OpenRouterLlmService(httpService, configService),
+        )
+      : primary;
   },
   inject: [ConfigService, HttpService],
 };

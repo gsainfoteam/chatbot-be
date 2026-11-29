@@ -106,7 +106,7 @@ export class QuestionGenerationService {
         },
       ],
       this.llm.getModel(MODEL_TIER),
-      { temperature: 0.4, max_tokens: 2000, signal },
+      { modelType: MODEL_TIER, temperature: 0.4, max_tokens: 2000, signal },
     );
 
     const raw = response.choices[0]?.message?.content ?? '';

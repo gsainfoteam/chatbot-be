@@ -75,7 +75,7 @@ export class ResourceSelectionService {
           { role: 'user', content: userPrompt },
         ],
         this.llmClient.getModel('light'),
-        { temperature: 0.1, max_tokens: 5000, signal },
+        { modelType: 'light', temperature: 0.1, max_tokens: 5000, signal },
       );
       this.addTokenUsage(tokenUsage, response.usage);
 

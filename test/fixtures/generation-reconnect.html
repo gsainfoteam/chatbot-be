@@ -21,6 +21,7 @@
       answer = document.querySelector('#answer');
     const runId = '__RUN_ID__';
     const key = 'generation-browser-request-' + runId;
+    let pendingAdmission = localStorage.getItem(key);
     let submitting = false,
       restoring = true;
     const isActive = () =>
@@ -39,6 +40,7 @@
       if (snapshot?.generationId === s.generationId && s.lastEventId < last)
         return;
       snapshot = s;
+      if (s.clientRequestId === pendingAdmission) pendingAdmission = undefined;
       last = s.lastEventId;
       status.textContent = s.status;
       answer.textContent = s.text;
@@ -92,9 +94,9 @@
     document.querySelector('#start').onclick = async () => {
       if (submitting || restoring || isActive()) return;
       submitting = true;
-      const clientRequestId = snapshot
-        ? crypto.randomUUID()
-        : localStorage.getItem(key) || crypto.randomUUID();
+      // A lost acceptance response must not replace the in-flight request ID,
+      // even when the displayed snapshot belongs to an older completed request.
+      const clientRequestId = (pendingAdmission ??= crypto.randomUUID());
       localStorage.setItem(key, clientRequestId);
       try {
         apply(

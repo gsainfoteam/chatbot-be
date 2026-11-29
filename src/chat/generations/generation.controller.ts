@@ -78,7 +78,18 @@ export class GenerationController {
         'application/json': {
           schema: {
             type: 'object',
+            additionalProperties: false,
             required: ['clientRequestId', 'kind'],
+            oneOf: [
+              {
+                properties: { kind: { enum: ['chat'] } },
+                not: { required: ['originalAnswerMessageId'] },
+              },
+              {
+                properties: { kind: { enum: ['regenerate'] } },
+                required: ['originalAnswerMessageId'],
+              },
+            ],
             properties: {
               clientRequestId: { type: 'string', format: 'uuid' },
               kind: { type: 'string', enum: ['chat', 'regenerate'] },

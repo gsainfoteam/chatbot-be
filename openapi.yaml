@@ -381,9 +381,20 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required:
                 - clientRequestId
                 - kind
+              oneOf:
+                - properties:
+                    kind:
+                      enum: [chat]
+                  not:
+                    required: [originalAnswerMessageId]
+                - properties:
+                    kind:
+                      enum: [regenerate]
+                  required: [originalAnswerMessageId]
               properties:
                 clientRequestId:
                   type: string

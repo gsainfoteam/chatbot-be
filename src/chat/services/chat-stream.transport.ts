@@ -79,10 +79,12 @@ export class ChatStreamTransport {
    */
   detectLeadingText(
     stream: Readable,
-    lead: string,
+    lead: string | readonly string[],
     signal?: AbortSignal,
   ): Promise<{ matched: boolean; stream: Readable }> {
-    const target = compactForLeadMatch(lead);
+    const targets = (typeof lead === 'string' ? [lead] : lead).map(
+      compactForLeadMatch,
+    );
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const out = new PassThrough();
@@ -127,16 +129,12 @@ export class ChatStreamTransport {
           content += readContentDelta(line);
         }
         const seen = compactForLeadMatch(content);
-        if (seen.length >= target.length) {
-          if (seen.startsWith(target)) {
-            decided = true;
-            stream.destroy();
-            out.destroy();
-            resolve({ matched: true, stream: out });
-          } else {
-            passThrough();
-          }
-        } else if (!target.startsWith(seen)) {
+        if (targets.some((target) => seen.startsWith(target))) {
+          decided = true;
+          stream.destroy();
+          out.destroy();
+          resolve({ matched: true, stream: out });
+        } else if (!targets.some((target) => target.startsWith(seen))) {
           passThrough();
         }
       });

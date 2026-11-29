@@ -11,7 +11,13 @@ const NOTICE_INTENT =
 const TIME_SIGNAL_KINDS = new Set(['year', 'semester', 'date']);
 
 export function hasNoticeIntent(question: string): boolean {
-  if (NOTICE_INTENT.test(question)) return true;
+  if (
+    NOTICE_INTENT.test(question) ||
+    /\b(?:deadline|due date|registration|applications?|apply|recruitment|schedule|notices?|announcements?|scholarships?|events?|seminars?|internships?|when|today|tomorrow|this (?:semester|week|month|year)|next (?:semester|week|month|year))\b/i.test(
+      question,
+    )
+  )
+    return true;
   return extractQuerySignals(question).exactSignals.some((signal) =>
     TIME_SIGNAL_KINDS.has(signal.kind),
   );

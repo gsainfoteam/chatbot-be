@@ -3,6 +3,22 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { ChatStreamTransport } from './chat-stream.transport';
 
 describe('ChatStreamTransport', () => {
+  it.each([
+    '현재 확인 가능한 정보가 없어',
+    'I do not have verified information',
+  ])('detects either refusal prefix across SSE chunks: %s', async (lead) => {
+    const stream = new PassThrough();
+    const result = createTransport().detectLeadingText(stream, [
+      '현재 확인 가능한 정보가 없어',
+      'I do not have verified information',
+    ]);
+    for (const char of lead) {
+      stream.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: char } }] })}\n\n`,
+      );
+    }
+    expect((await result).matched).toBe(true);
+  });
   it('cancels an idle provider stream without waiting for another token', async () => {
     const transport = createTransport();
     const stream = new PassThrough();

@@ -86,7 +86,10 @@ curl "http://localhost:3000/api/v1/widget/suggested-questions" \
 
 - `PENDING`·`REJECTED` 질문은 위젯 응답에 나오지 않는다.
 - 기한이 지난 질문은 위젯 응답에 나오지 않는다.
-- 위젯 응답은 `{ id, question, prompt, source }`다. 관리자 질문 최대 2개 + 공지 질문 최대 2개, 요청마다 무작위.
+- 위젯 응답은 `{ id, question, prompt, source, generationSource }`다. 관리자 질문 최대 2개 + AI 질문 최대 2개, 요청마다 무작위.
+- `source`는 실제 출처(`ziggle`: 지글 공지, `etc`: 그 외)이며 추후 새 문자열이 추가될 수 있다. 프론트엔드는 모르는 값도 일반 출처로 표시한다.
+- 기존 위젯 `source`의 `ADMIN`/`AI` 구분은 `generationSource`로 이동했다. 카드 위치를 구분하는 프론트엔드 코드를 함께 변경해야 한다. 관리자 API의 `source` 필터는 기존대로 `ADMIN`/`AI`이며, 실제 출처는 응답의 `sourceProvider`다.
+- `0023_suggested_question_source_provider.sql` 마이그레이션을 앱 배포 전에 적용한다. 기존 공지 ID가 있는 질문은 `ziggle`, 나머지는 `etc`로 채운다.
 - 직접 작성·승인할 때 `expiresAt`이 빠지면 400이다(무기한은 `null`).
 
 ## 3. 주기 작업 확인

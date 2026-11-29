@@ -27,6 +27,7 @@ function question(overrides: Partial<SuggestedQuestion> = {}) {
     normalizedQuestion: '국가장학금 언제까지 신청해요',
     prompt: '답변 지침',
     source: 'AI',
+    sourceProvider: 'ziggle',
     status: 'PENDING',
     noticeId: 199293,
     noticeTitle: '[학사] 국가장학금 안내',
@@ -47,7 +48,7 @@ type RepoOverrides = Partial<{
 function build(overrides: RepoOverrides = {}) {
   const repo = {
     create: jest.fn(async () =>
-      question({ source: 'ADMIN', status: 'APPROVED' }),
+      question({ source: 'ADMIN', sourceProvider: 'etc', status: 'APPROVED' }),
     ),
     findById: jest.fn(async () => question()),
     existsSameQuestion: jest.fn(async () => false),
@@ -74,6 +75,7 @@ describe('SuggestedQuestionsAdminService', () => {
       expect(repo.create).toHaveBeenCalledWith(
         expect.objectContaining({
           source: 'ADMIN',
+          sourceProvider: 'etc',
           status: 'APPROVED',
           createdByIdpUuid: ADMIN,
           reviewedByIdpUuid: ADMIN,
@@ -265,19 +267,26 @@ describe('SuggestedQuestionsAdminService', () => {
       const dto = await service.getDetail(QUESTION_ID);
 
       expect(dto.prompt).toBe('답변 지침');
+      expect(dto.sourceProvider).toBe('ziggle');
       expect(dto.noticeUrl).toBe('https://ziggle.gistory.me/notice/199293');
     });
 
     it('leaves the notice link empty for an admin-authored question', async () => {
       const { service } = build({
         findById: jest.fn(async () =>
-          question({ noticeId: null, noticeTitle: null }),
+          question({
+            source: 'ADMIN',
+            sourceProvider: 'etc',
+            noticeId: null,
+            noticeTitle: null,
+          }),
         ),
       });
 
       const dto = await service.getDetail(QUESTION_ID);
 
       expect(dto.noticeUrl).toBeNull();
+      expect(dto.sourceProvider).toBe('etc');
     });
 
     it('flags a question whose expiry has passed', async () => {

@@ -12,6 +12,7 @@ erDiagram
         text normalized_question UK "중복 판정 키"
         text prompt "누르면 챗봇에 보내는 요청문. 관리자 질문은 NULL 가능"
         enum source "ADMIN / AI"
+        text source_provider "실제 출처. ziggle / etc, 새 문자열로 확장 가능"
         enum status "PENDING / APPROVED / REJECTED"
         int notice_id "출처 지글 공지. 직접 등록이면 NULL"
         varchar notice_title "그 시점 공지 제목 스냅샷"
@@ -28,6 +29,8 @@ erDiagram
         timestamp created_at
     }
 ```
+
+`source_provider`는 `0023_suggested_question_source_provider.sql`에서 추가합니다. 생성 방식인 `source`(ADMIN/AI)와 독립적으로 저장하며 기본값은 `etc`입니다. 기존 `notice_id`가 있는 질문은 `ziggle`로 채웁니다. 새 소스를 연동할 때는 `QUESTION_SOURCE`에 식별자를 추가하고 생성 경로에서 `sourceProvider`에 지정합니다. DB enum 변경은 필요하지 않습니다.
 
 ## 왜 두 테이블로 나눴나
 

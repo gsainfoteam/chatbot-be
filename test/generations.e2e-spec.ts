@@ -181,7 +181,7 @@ suite('durable generations with PostgreSQL and two instances', () => {
     });
     const migrations = readdirSync('drizzle')
       .filter((f) =>
-        /^(0000|0001|0002|0003|0005|0006|0007|0008|0021|0022|0023)_.*\.sql$/.test(
+        /^(0000|0001|0002|0003|0005|0006|0007|0008|0020|0021|0022|0023|0024)_.*\.sql$/.test(
           f,
         ),
       )

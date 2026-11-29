@@ -12,7 +12,13 @@ function row(
   source: SuggestedQuestionSource,
   question = `${source} 질문 ${id}`,
 ): ActiveQuestionRecord {
-  return { id, question, prompt: `${question}에 대한 요청문`, source };
+  return {
+    id,
+    question,
+    prompt: `${question}에 대한 요청문`,
+    source,
+    sourceProvider: source === 'AI' ? 'ziggle' : 'etc',
+  };
 }
 
 function service(
@@ -45,7 +51,18 @@ describe('SuggestedQuestionsService', () => {
 
     const result = await subject.listForWidget();
 
-    expect(result.map((q) => q.source)).toEqual(['ADMIN', 'ADMIN', 'AI', 'AI']);
+    expect(result.map((q) => q.generationSource)).toEqual([
+      'ADMIN',
+      'ADMIN',
+      'AI',
+      'AI',
+    ]);
+    expect(result.map((q) => q.source)).toEqual([
+      'etc',
+      'etc',
+      'ziggle',
+      'ziggle',
+    ]);
   });
 
   it('does not backfill a short source from the other one', async () => {
@@ -57,12 +74,12 @@ describe('SuggestedQuestionsService', () => {
     const result = await subject.listForWidget();
 
     expect(result).toHaveLength(2);
-    expect(result.every((q) => q.source === 'ADMIN')).toBe(true);
+    expect(result.every((q) => q.generationSource === 'ADMIN')).toBe(true);
   });
 
   it('hands the question and prompt to the widget as a pair', async () => {
     // FE는 question을 버튼에 띄우고, 누르면 prompt를 채팅 요청에 보낸다.
-    // 저장소가 다른 열을 실어 보내도 위젯 응답에는 이 네 개만 나가야 한다.
+    // 저장소가 다른 열을 실어 보내도 위젯 응답에는 공개 필드만 나가야 한다.
     const extra = {
       ...row('m1', 'ADMIN', '학교 Wi-Fi는 어떻게 설정하나요?'),
       reviewedByIdpUuid: 'admin-1',
@@ -76,7 +93,8 @@ describe('SuggestedQuestionsService', () => {
         id: 'm1',
         question: '학교 Wi-Fi는 어떻게 설정하나요?',
         prompt: '학교 Wi-Fi는 어떻게 설정하나요?에 대한 요청문',
-        source: 'ADMIN',
+        source: 'etc',
+        generationSource: 'ADMIN',
       },
     ]);
     expect(Object.keys(result[0])).toEqual([
@@ -84,6 +102,30 @@ describe('SuggestedQuestionsService', () => {
       'question',
       'prompt',
       'source',
+      'generationSource',
+    ]);
+  });
+
+  it('keeps provenance independent of generation and supports future providers', async () => {
+    const { service: subject } = service({
+      ADMIN: [{ ...row('m1', 'ADMIN'), sourceProvider: 'ziggle' }],
+      AI: [
+        { ...row('a1', 'AI'), sourceProvider: 'etc' },
+        { ...row('a2', 'AI'), sourceProvider: 'future-provider' },
+      ],
+    });
+
+    const result = await subject.listForWidget();
+
+    expect(
+      result.map(({ source, generationSource }) => ({
+        source,
+        generationSource,
+      })),
+    ).toEqual([
+      { source: 'ziggle', generationSource: 'ADMIN' },
+      { source: 'etc', generationSource: 'AI' },
+      { source: 'future-provider', generationSource: 'AI' },
     ]);
   });
 

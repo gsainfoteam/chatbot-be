@@ -31,6 +31,7 @@ export interface ActiveQuestionRecord {
   /** 관리자 질문은 null일 수 있다. */
   prompt: string | null;
   source: SuggestedQuestionSource;
+  sourceProvider: string;
 }
 
 /** 첫 화면에 띄울 수 있는 기한인지. null은 무기한이다. 문서 기한(retrieval)과 같은 규칙. */
@@ -53,6 +54,7 @@ export interface CreateSuggestedQuestionInput {
   question: string;
   prompt: string | null;
   source: SuggestedQuestionSource;
+  sourceProvider: string;
   status: SuggestedQuestionStatus;
   createdByIdpUuid: string | null;
   reviewedByIdpUuid: string | null;
@@ -97,6 +99,7 @@ export class SuggestedQuestionsRepository {
         question: suggestedQuestions.question,
         prompt: suggestedQuestions.prompt,
         source: suggestedQuestions.source,
+        sourceProvider: suggestedQuestions.sourceProvider,
       })
       .from(suggestedQuestions)
       .where(
@@ -125,6 +128,7 @@ export class SuggestedQuestionsRepository {
         normalizedQuestion: normalizeQuestion(input.question),
         prompt: input.prompt,
         source: input.source,
+        sourceProvider: input.sourceProvider,
         status: input.status,
         createdByIdpUuid: input.createdByIdpUuid,
         reviewedByIdpUuid: input.reviewedByIdpUuid,

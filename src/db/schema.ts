@@ -645,6 +645,8 @@ export const suggestedQuestions = pgTable(
      */
     prompt: text('prompt'),
     source: suggestedQuestionSourceEnum('source').notNull().default('ADMIN'),
+    /** 실제 출처 식별자. 새 출처 추가 시 DB enum 변경 없이 확장한다. */
+    sourceProvider: text('source_provider').notNull().default('etc'),
     status: suggestedQuestionStatusEnum('status').notNull().default('PENDING'),
     /** 이 질문을 만들어 낸 지글 공지 id. 관리자가 직접 등록했으면 null. */
     noticeId: integer('notice_id'),

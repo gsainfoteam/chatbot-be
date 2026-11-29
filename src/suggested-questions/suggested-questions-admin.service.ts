@@ -10,6 +10,7 @@ import {
   type UpdateSuggestedQuestionInput,
 } from './suggested-questions.repository';
 import type { SuggestedQuestion } from '../db';
+import { QUESTION_SOURCE } from './question-source';
 import {
   AdminSuggestedQuestionDto,
   AdminSuggestedQuestionsResponseDto,
@@ -70,6 +71,7 @@ export class SuggestedQuestionsAdminService {
       // 관리자 질문은 대개 학교 문서에 있는 내용이라 질문을 그대로 보내면 된다.
       prompt: dto.prompt ?? null,
       source: 'ADMIN',
+      sourceProvider: QUESTION_SOURCE.ETC,
       // 사람이 보고 넣은 질문이므로 검수 단계를 거치지 않는다.
       // 대신 승인과 같으므로 기한도 이 자리에서 정한다(무기한이면 null).
       status: 'APPROVED',
@@ -184,6 +186,7 @@ export class SuggestedQuestionsAdminService {
       question: q.question,
       prompt: q.prompt,
       source: q.source,
+      sourceProvider: q.sourceProvider,
       status: q.status,
       noticeId: q.noticeId,
       noticeTitle: q.noticeTitle,

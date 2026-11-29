@@ -14,6 +14,7 @@ import {
   maskPersonalInfo,
 } from '../../chat/agent/tools/ziggle/notice-text';
 import { SuggestedQuestionsRepository } from '../suggested-questions.repository';
+import { QUESTION_SOURCE } from '../question-source';
 import { SUGGESTED_QUESTION_MAX_LENGTH } from '../dto/suggested-question.dto';
 import { normalizeQuestion } from '../../unanswered-questions/question-normalizer';
 import {
@@ -140,6 +141,7 @@ export class QuestionGenerationService {
           question: candidate.question,
         }),
         source: 'AI',
+        sourceProvider: QUESTION_SOURCE.ZIGGLE,
         status: 'PENDING',
         createdByIdpUuid: null,
         reviewedByIdpUuid: null,

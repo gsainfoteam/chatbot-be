@@ -1,8 +1,12 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
+import type { LlmClient } from '../../chat/llm/llm-client.interface';
+import type { ZiggleNoticeClient } from '../../chat/agent/tools/ziggle/ziggle-notice.client';
+import type { SuggestedQuestionsRepository } from '../suggested-questions.repository';
 import { SUGGESTED_QUESTION_MAX_LENGTH } from '../dto/suggested-question.dto';
 import {
   MAX_KEYWORDS,
   MAX_KEYWORD_CHARS,
+  QuestionGenerationService,
   keywordsFoundInBody,
   parseGeneratedQuestions,
 } from './question-generation.service';
@@ -10,6 +14,38 @@ import { buildAnswerPrompt } from './question-generation.prompt';
 
 const ONE =
   '[{"question":"국가장학금 언제까지 신청해요?","keywords":["국가장학금"]}]';
+
+describe('QuestionGenerationService provenance', () => {
+  it('stores ziggle as the source even when the notice title is unavailable', async () => {
+    const llm = {
+      getModel: () => 'test-model',
+      callLLM: jest.fn(async () => ({
+        choices: [{ message: { content: ONE } }],
+      })),
+    } as unknown as LlmClient;
+    const ziggle = {
+      getNoticeBody: jest.fn(
+        async () => '<p>국가장학금 신청은 12월 31일까지입니다.</p>',
+      ),
+    } as unknown as ZiggleNoticeClient;
+    const create = jest.fn<SuggestedQuestionsRepository['create']>(
+      async () => null,
+    );
+    const repository = { create } as unknown as SuggestedQuestionsRepository;
+    const service = new QuestionGenerationService(llm, ziggle, repository);
+
+    await service.generateForNotice({ id: 123, title: '', summary: null });
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'AI',
+        sourceProvider: 'ziggle',
+        noticeId: 123,
+        noticeTitle: '',
+      }),
+    );
+  });
+});
 
 describe('parseGeneratedQuestions', () => {
   it('reads a plain JSON array', () => {

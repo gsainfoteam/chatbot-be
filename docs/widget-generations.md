@@ -114,7 +114,7 @@ sources는 스냅샷과 SSE에서 `{id,kind,title,url,official?}`로 동일하�
 
 ## 실행·전송 구조와 운영
 
-`0023_durable_chat_generations` 마이그레이션으로 작업/입력/이벤트 테이블을 만든다. 실행기는 DB의 queued 행을 `FOR UPDATE SKIP LOCKED`로 한 번만 획득한다. 인스턴스별 실행 동시성 4, 작업 임대 30초, 임대 갱신·취소 확인·정리 주기 1초다. claimed 작업을 다시 queued로 돌리지 않아 서버 장애로 LLM 호출이 중복되지 않는다. 임대가 만료되면 다른 인스턴스나 재시작한 실행기가 SERVER_INTERRUPTED로 확정한다.
+`0024_durable_chat_generations` 마이그레이션으로 작업/입력/이벤트 테이블을 만든다. 실행기는 DB의 queued 행을 `FOR UPDATE SKIP LOCKED`로 한 번만 획득한다. 인스턴스별 실행 동시성 4, 작업 임대 30초, 임대 갱신·취소 확인·정리 주기 1초다. claimed 작업을 다시 queued로 돌리지 않아 서버 장애로 LLM 호출이 중복되지 않는다. 임대가 만료되면 다른 인스턴스나 재시작한 실행기가 SERVER_INTERRUPTED로 확정한다.
 
 구독은 저장된 이벤트를 최대 64개씩 읽고, 최신 이벤트까지 따라잡으면 25ms 간격으로 확인한다. 재생/실시간 경계가 같은 이벤트 로그를 사용하므로 누락 구간이 없다. 이 구현은 Redis나 인스턴스 간 sticky session이 필요 없다. 구독 제한은 인스턴스당 세션별 4개/전체 128개이며, 이 규모에서 DB 폴링 부하는 배포 전 부하 검증 대상이다. 느린 소켓에서 write가 false이면 해당 연결을 끊어 무한 대기열을 만들지 않는다.
 

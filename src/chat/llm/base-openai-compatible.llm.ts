@@ -95,12 +95,14 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
           .post<LlmResponse>(`${this.baseUrl}/chat/completions`, request, {
             headers: this.buildHeaders(),
             timeout: options?.timeoutMs ?? 15000,
+            signal: options?.signal,
           })
           .pipe(
             catchError((error: AxiosError) => {
               this.logApiError(error, requestLogSummary);
               throw new InternalServerErrorException(
                 `Failed to call ${this.providerLabel} API: ${error.message}`,
+                { cause: error },
               );
             }),
           ),
@@ -117,7 +119,7 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
     messages: LlmMessage[],
     toolResults: LlmToolResult[],
     model?: string,
-    options?: { temperature?: number },
+    options?: LlmCallOptions,
   ): Promise<Readable> {
     const toolMessages: LlmMessage[] = toolResults.map((result) => ({
       role: 'tool',
@@ -132,7 +134,7 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
       model: model || this.defaultModel,
       messages: updatedMessages,
       temperature: options?.temperature ?? 0.7,
-      max_tokens: 2000,
+      max_tokens: options?.max_tokens ?? 2000,
       stream: true,
       stream_options: { include_usage: true },
     };
@@ -156,13 +158,15 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
           .post<Readable>(`${this.baseUrl}/chat/completions`, request, {
             headers: this.buildHeaders(),
             responseType: 'stream',
-            timeout: 15000,
+            timeout: options?.timeoutMs ?? 15000,
+            signal: options?.signal,
           })
           .pipe(
             catchError((error: AxiosError) => {
               this.logApiError(error, requestLogSummary);
               throw new InternalServerErrorException(
                 `Failed to call ${this.providerLabel} API: ${error.message}`,
+                { cause: error },
               );
             }),
           ),

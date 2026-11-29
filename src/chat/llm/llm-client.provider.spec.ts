@@ -9,6 +9,7 @@ import {
 } from './llm-client.provider';
 import { LetsurLlmService } from './letsur-llm.service';
 import { OpenRouterLlmService } from './open-router-llm.service';
+import { FallbackLlmClient } from './fallback-llm.client';
 
 describe('resolveLlmProviderName', () => {
   it('defaults to letsur', () => {
@@ -25,6 +26,29 @@ describe('resolveLlmProviderName', () => {
 });
 
 describe('llmClientProvider factory', () => {
+  it.each(['fallback-key', '', '   '])(
+    'enables fallback only when an OpenRouter key is configured (%j)',
+    async (key) => {
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          llmClientProvider,
+          {
+            provide: ConfigService,
+            useValue: new ConfigService({
+              LETSUR_AI_GATEWAY_API_KEY: 'letsur-key',
+              LETSUR_AI_GATEWAY_BASE_URL: 'https://letsur.example/v1',
+              OPEN_ROUTER_API_KEY: key,
+            }),
+          },
+          { provide: HttpService, useValue: {} },
+        ],
+      }).compile();
+      expect(moduleRef.get(LLM_CLIENT)).toBeInstanceOf(
+        key.trim() ? FallbackLlmClient : LetsurLlmService,
+      );
+      await moduleRef.close();
+    },
+  );
   it('provides LetsurLlmService by default', async () => {
     const moduleRef = await Test.createTestingModule({
       providers: [

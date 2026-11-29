@@ -167,7 +167,7 @@ export class ChatOrchestrationService {
           ],
           [],
           this.llmClient.getModel('normal'),
-          { temperature: 0 },
+          { modelType: 'normal', temperature: 0 },
         );
         return { stream, resources: [], referencedDocumentCount: 0, usage };
       }
@@ -197,7 +197,7 @@ export class ChatOrchestrationService {
           ],
           [],
           this.llmClient.getModel('normal'),
-          { temperature: 0 },
+          { modelType: 'normal', temperature: 0 },
         );
         return { stream, resources: [], referencedDocumentCount: 0, usage };
       }
@@ -319,6 +319,7 @@ export class ChatOrchestrationService {
         messages,
         toolResults,
         this.llmClient.getModel('heavy'),
+        { modelType: 'heavy' },
       );
       this.logger.log(
         `[PERF] generateFinalResponseStream(시작까지): ${Date.now() - t0}ms`,

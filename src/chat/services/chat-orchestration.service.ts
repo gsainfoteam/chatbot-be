@@ -1,8 +1,8 @@
+import { REPHRASE_RESPONSE_PROMPT } from '../prompts/conversation-language.prompt';
 import {
   GistScopePolicy,
   type ScopeDiagnostics,
-  SCOPE_REFUSAL,
-  SCOPE_UNAVAILABLE,
+  scopeReply,
 } from '../safety/gist-scope.policy';
 import { chatAdmission } from '../safety/chat-admission';
 import type { TurnDiagnostics } from '../safety/turn-diagnostics';
@@ -33,6 +33,7 @@ import {
   NO_RELEVANT_MATERIALS_SYSTEM_PROMPT,
   ANSWER_GROUNDING_REMINDER,
   NO_ANSWER_LEAD,
+  NO_ANSWER_LEAD_EN,
   isNoAnswerResponse,
 } from '../prompts';
 import {
@@ -620,7 +621,10 @@ export class ChatOrchestrationService {
       }
 
       options.signal?.throwIfAborted();
-      if (this.agentLoopService.isEnabled()) {
+      if (
+        this.agentLoopService.isEnabled() ||
+        historyMessages.some((m) => m.role === 'assistant' && m.content?.trim())
+      ) {
         const scopeDiagnostics: ScopeDiagnostics = {};
         const scope = await new GistScopePolicy(this.llmClient).assess(
           userQuestion,
@@ -638,11 +642,38 @@ export class ChatOrchestrationService {
             options.diagnostics.usageIncomplete = true;
         }
         if (!scope.allowed) {
-          const content =
-            scope.reason === 'unavailable' ? SCOPE_UNAVAILABLE : SCOPE_REFUSAL;
+          const content = scopeReply(scope);
           const stream = Readable.from([
             `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
           ]);
+          return {
+            stream,
+            resources: [],
+            pageImages: [],
+            referencedDocumentCount: 0,
+            usage,
+            steps: [],
+            sources: [],
+          };
+        }
+        if (scope.responseMode === 'rephrase') {
+          if (options.diagnostics) {
+            options.diagnostics.route = 'rephrase';
+            options.diagnostics.routeReason = 'conversation-only';
+          }
+          const stream = await this.llmClient.generateFinalResponseStream(
+            [
+              { role: 'system', content: REPHRASE_RESPONSE_PROMPT },
+              ...historyMessages.map((m) => ({
+                ...m,
+                content: m.content ? maskPersonalInfo(m.content) : m.content,
+              })),
+              { role: 'user', content: maskPersonalInfo(userQuestion) },
+            ],
+            [],
+            this.llmClient.getModel('heavy'),
+            { temperature: 0, signal: options.signal },
+          );
           return {
             stream,
             resources: [],
@@ -717,7 +748,7 @@ export class ChatOrchestrationService {
       ) {
         const probe = await this.chatStreamTransport.detectLeadingText(
           answer.stream,
-          NO_ANSWER_LEAD,
+          [NO_ANSWER_LEAD, NO_ANSWER_LEAD_EN],
           options.signal,
         );
         if (probe.matched) {
@@ -863,7 +894,7 @@ export class ChatOrchestrationService {
 
         // 검색에 걸린 문서가 있어도 최종 답변이 답변 불가면 참조 문서를 숨기고 미답변으로 본다.
         const answered =
-          referencedDocumentCount > 0 &&
+          (referencedDocumentCount > 0 || diagnostics.route === 'rephrase') &&
           !isNoAnswerResponse(streamResult.accumulatedContent);
         const refusalScope =
           diagnostics.scope &&

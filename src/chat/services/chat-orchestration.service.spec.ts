@@ -40,6 +40,75 @@ describe('ChatOrchestrationService', () => {
     expect(writtenSse()).toContain('학교와 무관한');
   });
 
+  it.each([true, false])(
+    'rephrases an existing answer without retrieval (agent=%s)',
+    async (agentEnabled) => {
+      jest.spyOn(GistScopePolicy.prototype, 'assess').mockResolvedValue({
+        allowed: true,
+        reason: 'followup',
+        responseMode: 'rephrase',
+        responseLanguage: 'en',
+      });
+      const {
+        run,
+        retrievalService,
+        agentLoopService,
+        llmClient,
+        chatService,
+        unansweredQuestionsRepository,
+      } = setup(EMPTY_CATALOG, {
+        agentEnabled,
+        history: [
+          {
+            role: MessageRole.ASSISTANT,
+            content: 'LISAthon 신청 마감은 11월 30일 오후 6시입니다.',
+          },
+        ],
+      });
+      await run(
+        'explain it in english',
+        undefined,
+        'The deadline is November 30 at 6 PM.',
+      );
+      expect(retrievalService.listCatalog).not.toHaveBeenCalled();
+      expect(agentLoopService.run).not.toHaveBeenCalled();
+      expect(
+        JSON.stringify(llmClient.generateFinalResponseStream.mock.calls),
+      ).toContain('11월 30일 오후 6시');
+      expect(unansweredQuestionsRepository.record).not.toHaveBeenCalled();
+      expect(chatService.createMessage).toHaveBeenCalledWith(
+        'session-id',
+        expect.objectContaining({
+          role: MessageRole.ASSISTANT,
+          metadata: expect.objectContaining({
+            evaluation: expect.objectContaining({
+              route: 'rephrase',
+              outcome: 'answered',
+            }),
+          }),
+        }),
+      );
+    },
+  );
+
+  it('still retrieves when a followup asks to verify a deadline', async () => {
+    jest.spyOn(GistScopePolicy.prototype, 'assess').mockResolvedValue({
+      allowed: true,
+      reason: 'followup',
+      responseMode: 'research',
+      responseLanguage: 'en',
+    });
+    const { run, retrievalService } = setup(createCatalog(), {
+      agentEnabled: true,
+      history: [
+        { role: MessageRole.ASSISTANT, content: '마감은 11월 30일입니다.' },
+      ],
+    });
+    await run(
+      'Check whether the deadline was extended and explain in English.',
+    );
+    expect(retrievalService.listCatalog).toHaveBeenCalled();
+  });
   it('does not send rejected seed documents to final generation after an insufficient assessment', async () => {
     const { run, llmClient, chatService } = setup(createCatalog(), {
       agentEnabled: true,
@@ -146,6 +215,7 @@ describe('ChatOrchestrationService', () => {
 
   type SetupOptions = {
     agentEnabled?: boolean;
+    history?: Array<{ role: MessageRole; content: string }>;
     /** null = 벡터 검색 불가(LLM 선별로 폴백) */
     vectorSelection?: RelevantChunkSelection | null;
     agentRun?: (input: AgentRunInput) => Promise<AgentRunResult>;
@@ -192,7 +262,7 @@ describe('ChatOrchestrationService', () => {
       generateFinalResponseStream: jest.fn(async () => finalStream),
     };
     const chatService = {
-      getMessagesForContext: jest.fn(async () => []),
+      getMessagesForContext: jest.fn(async () => options.history ?? []),
       createMessage: jest.fn(async (_sessionId: string, dto: unknown) => ({
         id: 'message-id',
         ...(dto as Record<string, unknown>),

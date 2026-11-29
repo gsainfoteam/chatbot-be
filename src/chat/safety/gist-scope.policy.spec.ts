@@ -36,6 +36,67 @@ describe('GIST scope policy boundary', () => {
       ).toEqual({ allowed: false, reason: 'unavailable' });
     },
   );
+  it.each([
+    [
+      'rephrase',
+      'followup',
+      [{ role: 'assistant', content: '마감은 11월 30일입니다.' }],
+      undefined,
+      'rephrase',
+    ],
+    ['rephrase', 'followup', [], undefined, 'research'],
+    [
+      'rephrase',
+      'gist',
+      [{ role: 'assistant', content: '이전 답변' }],
+      undefined,
+      'research',
+    ],
+    [
+      'rephrase',
+      'followup',
+      [{ role: 'assistant', content: '이전 답변' }],
+      'new image',
+      'research',
+    ],
+    [
+      'research',
+      'followup',
+      [{ role: 'assistant', content: '이전 답변' }],
+      undefined,
+      'research',
+    ],
+  ])(
+    'validates history-only routing (%s, %s)',
+    async (mode, reason, messages, imageSummary, expected) => {
+      const { policy, usage } = setup(
+        JSON.stringify({
+          allowed: true,
+          reason,
+          responseMode: mode,
+          responseLanguage: 'en',
+        }),
+      );
+      expect(
+        await policy.assess(
+          'explain it in english',
+          messages as never,
+          usage,
+          undefined,
+          {},
+          imageSummary,
+        ),
+      ).toMatchObject({ responseMode: expected, responseLanguage: 'en' });
+    },
+  );
+  it('fails closed on an invalid response mode', async () => {
+    const { policy, usage } = setup(
+      '{"allowed":true,"reason":"followup","responseMode":"skip-safety"}',
+    );
+    expect(
+      await policy.assess('explain it in english', history, usage),
+    ).toEqual({ allowed: false, reason: 'unavailable' });
+  });
   it('propagates cancellation without calling the provider', async () => {
     const { policy, usage, callLLM } = setup('{}');
     const c = new AbortController();

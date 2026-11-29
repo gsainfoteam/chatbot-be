@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import {
   FINAL_RESPONSE_SYSTEM_PROMPT,
   NO_ANSWER_MESSAGE,
+  NO_ANSWER_MESSAGE_EN,
   isNoAnswerResponse,
 } from './final-response.prompt';
 
@@ -21,6 +22,8 @@ describe('FINAL_RESPONSE_SYSTEM_PROMPT', () => {
 describe('isNoAnswerResponse', () => {
   it.each([
     NO_ANSWER_MESSAGE,
+    NO_ANSWER_MESSAGE_EN,
+    'I cannot verify the deadline. Sorry. Please ask another question.',
     '현재 GIFT 프로그램 지원 시 장학금에 대한 정보는 확인할 수 없습니다.',
     '입사할 때 필요한 서류에 대한 정보는 현재 확인 가능한 내용이 없습니다.',
     '해당하는 문서를 찾지 못해 답변할 수 없습니다. 죄송합니다. 다른 질문이 있으면 물어봐 주세요.',
@@ -35,6 +38,10 @@ describe('isNoAnswerResponse', () => {
 
   it.each([
     '예체능 이수요건은 총 4과목입니다.',
+    'The deadline is November 30, but I cannot verify the fee.',
+    'I cannot verify the fee, but the deadline is November 30.',
+    'No additional documents are required.',
+    'The deadline is November 30 at 6 PM.',
     // 부분 답변: 내용 문장이 하나라도 있으면 답변이다
     '## 이수 요건\n- 체육 과목 2개와 예술 과목 2개를 이수해야 합니다.\n\n수강신청 기간에 대한 정보는 현재 확인 가능한 내용이 없습니다.',
     `GIFT 지원 자격은 3학년 이상입니다. 그 외 내용은 현재 확인 가능한 정보에 없습니다.`,

@@ -1,3 +1,4 @@
+import { REPHRASE_RESPONSE_PROMPT } from '../chat/prompts/conversation-language.prompt';
 import { widgetHistory } from './widget-history';
 import {
   BadRequestException,
@@ -20,11 +21,7 @@ import { ChatStreamTransport } from '../chat/services/chat-stream.transport';
 import { MessageRole } from '../common/dto/chat-message-input.dto';
 import { UsageService } from '../usage/usage.service';
 import { UnansweredQuestionsRepository } from '../unanswered-questions/unanswered-questions.repository';
-import {
-  GistScopePolicy,
-  SCOPE_REFUSAL,
-  SCOPE_UNAVAILABLE,
-} from '../chat/safety/gist-scope.policy';
+import { GistScopePolicy, scopeReply } from '../chat/safety/gist-scope.policy';
 import {
   AnswerOutputFilter,
   citationInstructions,
@@ -225,18 +222,20 @@ export class PlatformChatService {
     if (!scope.allowed) {
       outcome =
         scope.reason === 'unavailable' ? 'scope-unavailable' : 'scope-refused';
-      answerText =
-        scope.reason === 'unavailable' ? SCOPE_UNAVAILABLE : SCOPE_REFUSAL;
+      answerText = scopeReply(scope);
       await onContent(answerText);
     } else if (analysis?.needsClarification) {
       outcome = 'clarification';
       answerText =
-        '첨부 이미지에서 어떤 내용을 도와드릴까요? 내용 설명이나 관련 학교 정보 검색 등 원하는 작업을 알려 주세요.';
+        scope.responseLanguage === 'en'
+          ? 'How can I help with the attached image? Please tell me whether you want its contents explained or related school information looked up.'
+          : '첨부 이미지에서 어떤 내용을 도와드릴까요? 내용 설명이나 관련 학교 정보 검색 등 원하는 작업을 알려 주세요.';
       await onContent(answerText);
     } else {
+      const rephrase = scope.responseMode === 'rephrase';
       let context = '';
       let searchFailed = false;
-      if (!analysis || analysis.needsSearch) {
+      if (!rephrase && (!analysis || analysis.needsSearch)) {
         try {
           const retrieved = await this.orchestration.retrieveForPlatform(
             analysis?.searchQuery || question,
@@ -262,7 +261,9 @@ export class PlatformChatService {
         {
           role: 'system',
           content:
-            PLATFORM_ANSWER_PROMPT + '\n' + citationInstructions(sources),
+            (rephrase ? REPHRASE_RESPONSE_PROMPT : PLATFORM_ANSWER_PROMPT) +
+            '\n' +
+            citationInstructions(sources),
         },
         ...this.messagesWithImages(input, normalized),
         {
@@ -303,11 +304,13 @@ export class PlatformChatService {
       const answered =
         !!answerText.trim() &&
         !isNoAnswerResponse(answerText) &&
-        (!!context.trim() || !!analysis);
+        (!!context.trim() || !!analysis || rephrase);
       outcome = answered
-        ? context.trim()
+        ? rephrase
           ? 'answered'
-          : 'image-answer'
+          : context.trim()
+            ? 'answered'
+            : 'image-answer'
         : 'unanswered';
       sources = answered ? output.usedSources() : [];
       if (!answered) resources = [];

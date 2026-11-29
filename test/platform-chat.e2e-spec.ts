@@ -256,6 +256,60 @@ describe('Platform chat multipart and SSE', () => {
         ...options,
       });
 
+  it.each(['rephrase', 'research'])(
+    'handles English followups with responseMode=%s',
+    async (responseMode) => {
+      llm.callLLM.mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                allowed: true,
+                reason: 'followup',
+                responseMode,
+                responseLanguage: 'en',
+              }),
+            },
+          },
+        ],
+      });
+      llm.generateFinalResponseStream.mockImplementationOnce(async () =>
+        Readable.from([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'The deadline is November 30 at 6 PM.' } }] })}\n\n`,
+          'data: [DONE]\n\n',
+        ]),
+      );
+      const response = await post(
+        form(
+          {
+            localConversationId: conversation,
+            question:
+              responseMode === 'rephrase'
+                ? 'explain it in english'
+                : 'Check if the deadline changed and explain in English.',
+            history: [
+              {
+                id: randomUUID(),
+                role: 'assistant',
+                content: 'LISAthon 신청 마감은 11월 30일 오후 6시입니다.',
+              },
+            ],
+          },
+          [],
+        ),
+      );
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain('The deadline is November 30 at 6 PM.');
+      expect(response.body).toContain('"outcome":"answered"');
+      expect(retrieval.retrieveForPlatform).toHaveBeenCalledTimes(
+        responseMode === 'rephrase' ? 0 : 1,
+      );
+      expect(unanswered.record).not.toHaveBeenCalled();
+      expect(
+        JSON.stringify(llm.generateFinalResponseStream.mock.calls),
+      ).toContain('11월 30일 오후 6시');
+    },
+  );
   it('streams an image answer, counts usage, and never stores bytes or marks it unanswered', async () => {
     const response = await post(
       form(

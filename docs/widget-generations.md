@@ -124,15 +124,30 @@ sources는 스냅샷과 SSE에서 `{id,kind,title,url,official?}`로 동일하�
 
 SIGTERM 시 신규 실행권 획득을 멈추고 진행 중 작업과 임대 갱신이 끝날 때까지 기다린다. 컨테이너 시작 스크립트는 node를 직접 exec해 신호가 애플리케이션에 도달하게 한다.
 
-실제 GitOps 확인: [Traefik Ingress](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/ingress.yaml)는 HTTPS redirect middleware만 명시한다. [공통 Deployment](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/deployment.yaml)에는 terminationGracePeriodSeconds가 없다. **배포 전에 GitOps 템플릿에 종료 유예를 작업 제한 시간보다 길게(기본 권장 330초 이상) 반영해야 graceful drain이 보장된다.** 이 저장소의 PR은 다른 저장소의 클러스터 설정을 배포하지 않는다. 유예 부족으로 강제 종료되더라도 임대 복구는 SERVER_INTERRUPTED를 남긴다.
+실제 GitOps 확인: [Traefik Ingress](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/ingress.yaml)는 HTTPS redirect middleware만 명시한다. [공통 Deployment](https://github.com/gsainfoteam/icarus-gitops/blob/main/charts/service/templates/deployment.yaml)에는 terminationGracePeriodSeconds가 없다. **종료 유예 연장은 배포 필수 조건이 아닌 선택적인 운영 개선이다.** 현재 요청량에서는 기존 배포 설정을 유지하고, 배포 중 일부 진행 중인 답변이 실패할 수 있음을 허용한다. 서버가 강제 종료되면 공개된 부분 답변을 보존하고, 실행 임대 만료 후 복구 실행기가 `failed / SERVER_INTERRUPTED`로 확정한다. 다른 서버에서 해당 LLM 생성을 이어가거나 자동 재실행하지 않는다.
+
+운영 중 배포와 겹친 `SERVER_INTERRUPTED` 발생 빈도와 사용자 영향을 관찰하고, 중단을 더 줄일 필요가 생기면 종료 유예 연장을 검토한다. 작업 제한이 기본 5분일 때 330초 이상은 선택 가능한 설정 예시다. 이 저장소의 PR은 GitOps 설정을 변경하지 않으며, 해당 설정 없이도 배포할 수 있다.
 
 새 API는 아직 배포하지 않았으므로 운영 Traefik/상위 CDN 경유 스트리밍과 FE 렌더링 지연은 로컬 결과로 대체하지 않는다. 배포 후 아래를 확인한다.
 
-1. 신규 DB/API 배포와 종료 유예 설정, SSE 경로의 압축·버퍼링 middleware 부재 확인.
+1. 기존 배포 설정으로 신규 DB/API를 배포한다. SSE 경로에서 압축·버퍼링으로 출력이 묶이는지 확인한다. 종료 유예 연장은 필수 단계에 포함하지 않는다.
 2. OpenAPI(`/api/docs`, 저장소 `openapi.yaml`) 계약에 FE의 요청 ID 영속화, 스냅샷+커서 복구 연결.
 3. 실제 스테이징 호스트에서 반복 새로고침, 두 연결 겹침, 완료 직전 끊김, 이미지/재생성 복구.
 4. 모델 첫 토큰, 필터 보류, 안전 content 저장/전송, 브라우저 수신, 화면 반영 시간을 분리 측정. 서버 `generation-timing` 로그는 첫 토큰/안전 출력/필터 보류/최대 저장 시간을 남긴다. 브라우저 수신→화면 반영은 FE에서 측정한다.
 5. 안정화 후 기존 스트리밍 API 전환 여부를 결정한다.
+
+## 프론트엔드 전달 사항
+
+배포 중 일부 생성 실패는 허용하는 운영 정책으로 시작한다. FE는 새로고침·일시적인 연결 단절에서 같은 작업을 복구하고, 서버가 확정한 실패는 부분 답변과 함께 표시한다.
+
+1. **접수 전 요청 ID 저장:** `clientRequestId`와 로컬 말풍선 ID를 먼저 저장하고 신규 생성 API에 접수한다. 202와 200 모두 같은 작업 스냅샷으로 처리하고 `generationId`를 저장한다.
+2. **같은 말풍선에 복구:** 새로고침 시 generationId로 조회하고, 접수 응답을 잃었다면 by-request로 조회한다. 스냅샷의 text/sources/steps/status와 lastEventId를 함께 적용한 뒤 `events?after=lastEventId`를 구독한다. 이미 처리한 이벤트 ID 이하는 무시한다. 복원·과거 이벤트 재생에는 타이핑 효과를 적용하지 않는다.
+3. **연결 종료와 완료를 구분:** EOF만으로 성공/실패를 확정하지 말고 스냅샷을 재조회한다. `queued`, `running`, `cancelling`이면 같은 작업 조회·구독을 이어가고, `completed`, `failed`, `cancelled`이면 로딩을 종료한다. 성공은 completed 상태나 이벤트로만 판단한다.
+4. **배포 중단 안내:** `SERVER_INTERRUPTED`가 확정되면 부분 답변을 유지하고 “서버 업데이트 또는 일시적인 중단으로 답변을 끝까지 생성하지 못했습니다. 질문을 다시 보내 주세요.”처럼 안내한다. 강제 종료 감지는 즉시가 아닐 수 있다(실행 임대 30초, 복구 실행기 동작 필요). 연결이 끊겼다는 이유만으로 새 작업을 만들지 않는다.
+5. **복구 재시도와 새 질문을 구분:** 접수 응답 유실/503/429 등으로 같은 입력을 다시 접수할 때는 기존 clientRequestId를 유지한다. 이미 failed/cancelled인 작업에 같은 ID를 보내면 기존 상태를 반환할 뿐 재실행하지 않는다. 사용자가 명시적으로 다시 질문하기를 선택하면 새 clientRequestId로 `kind=chat`을 접수하며, 새 질문이므로 한도가 적용된다. BAD 재생성은 실패·취소해도 기존 1회 제한을 사용하므로 같은 원본 답변에 regenerate를 반복하지 않는다.
+6. **중지·이미지 처리:** 중지 버튼은 cancel API를 호출한다(SSE 연결 종료는 중지가 아님). 접수된 이미지 작업 복구에는 재업로드가 필요 없다. 새 재생성 접수는 원본 첨부 ID로 이미지를 다시 보낸다. 재질문에도 원본 이미지가 필요하며, 파일이 없으면 재첨부를 안내하고 자동으로 텍스트 질문으로 바꾸지 않는다.
+7. **인증·오류 처리:** 동일한 유효 세션의 Authorization 헤더를 사용한다. 401이면 재연결을 중단한다. 429는 Retry-After를 따르고, EVENTS_EXPIRED는 스냅샷을 재조회한다. GENERATION_EXPIRED는 기존 메시지 ID로 기록을 찾거나 복구 만료를 안내한다. ID 충돌(409)은 자동 재전송하지 않는다. 신규 API 오류 때 기존 스트리밍 API로 자동 전환하지 않는다.
+8. **스테이징 검증:** 텍스트·이미지·재생성에서 접수 직후/생성 중/완료 직전 새로고침, 명시적 중지, SERVER_INTERRUPTED 안내를 확인한다. 화면 갱신은 프레임 또는 30~50ms 단위로 묶고, 실제 호스트에서 수신 간격과 화면 반영 지연을 확인한다.
 
 ## 검증 실행
 

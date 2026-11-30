@@ -73,6 +73,8 @@ $ cp .env.example .env
 
 폴백은 일반 LLM 호출과 스트리밍 요청 시작 실패에 적용합니다. 사용자 취소나 이미 반환된 스트림의 중간 오류에는 재실행하지 않으며, OpenRouter도 실패하면 기존 오류 처리를 따릅니다. 각 호출은 Letsur부터 시작하고 폴백 시 `[LLM_FALLBACK]` 로그를 남깁니다. Letsur/Vertex 전용 근거 메타데이터를 사용하는 Google 검색과 별도 임베딩 API는 이 폴백 대상이 아닙니다. `OPEN_ROUTER_API_KEY`가 없으면 기존 Letsur 단독 동작을 유지하며, `LLM_PROVIDER=openrouter`는 OpenRouter만 사용합니다.
 
+폴백 전에 고정된 대기 시간을 추가하지는 않습니다. Letsur가 429 등의 오류를 반환하면 바로 OpenRouter를 호출하고, 응답이 없으면 해당 호출의 타임아웃 이후 전환합니다. 예를 들어 15초 타임아웃이 발생한 호출의 총 소요 시간에는 Letsur 대기 15초와 OpenRouter 재시도 시간이 모두 포함됩니다.
+
 `.env` 파일에 다음 환경 변수를 설정하세요:
 
 ```env

@@ -250,7 +250,6 @@ export class GenerationController {
     @Res() reply: FastifyReply,
   ) {
     let cursor = eventCursor(after, req.headers['last-event-id']);
-    let batch = await this.repository.replay(session.sessionId, id, cursor);
     const count = this.subscriptions.get(session.sessionId) ?? 0;
     if (
       count >= 4 ||
@@ -263,12 +262,17 @@ export class GenerationController {
         '연결 수가 많습니다. 잠시 후 다시 연결해 주세요.',
       );
     }
+    // Reserve before the first await so concurrent opens cannot bypass the limit.
     this.subscriptions.set(session.sessionId, count + 1);
     const closed = new AbortController();
+    // Keep the slot until in-flight replay settles, even after disconnect, so
+    // reconnects cannot bypass the bound on concurrent database work.
     const close = () => closed.abort();
     reply.raw.once('close', close);
     let heartbeatAt = Date.now();
     try {
+      let batch = await this.repository.replay(session.sessionId, id, cursor);
+      if (closed.signal.aborted) return;
       this.transport.prepareSse(reply, req);
       // A false write means the bounded socket buffer is full. Disconnect this
       // subscriber immediately; it can replay durable events on a new connection.
@@ -306,7 +310,13 @@ export class GenerationController {
     } finally {
       close();
       reply.raw.off('close', close);
-      if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.end();
+      // Leave pre-SSE failures to Nest's HTTP exception handler (404/410/etc.).
+      if (
+        reply.raw.headersSent &&
+        !reply.raw.writableEnded &&
+        !reply.raw.destroyed
+      )
+        reply.raw.end();
       const remaining = (this.subscriptions.get(session.sessionId) ?? 1) - 1;
       if (remaining) this.subscriptions.set(session.sessionId, remaining);
       else this.subscriptions.delete(session.sessionId);

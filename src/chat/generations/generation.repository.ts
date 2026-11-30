@@ -601,40 +601,51 @@ export class GenerationRepository {
     });
   }
   async replay(sessionId: string, id: string, after: number) {
-    return this.db.transaction(async (tx) => {
-      // SHARE serializes cleanup and establishes one snapshot boundary for each batch.
-      const [row] = await tx
-        .select()
-        .from(jobs)
-        .where(and(eq(jobs.id, id), eq(jobs.sessionId, sessionId)))
-        .for('share');
-      if (!row) throw new NotFoundException('Generation not found');
-      if (
-        row.eventsPurged ||
-        (row.eventsExpireAt && row.eventsExpireAt.getTime() <= Date.now())
+    const batch = this.db
+      .select({ eventId: events.eventId, type: events.type, data: events.data })
+      .from(events)
+      .where(
+        and(
+          eq(events.generationId, jobs.id),
+          // Cursors accept safe JS integers, including values beyond int4.
+          // Cast the parameter so HTTP validation can reject an ahead cursor.
+          gt(events.eventId, sql`${after}::bigint`),
+          lte(events.eventId, jobs.lastEventId),
+        ),
       )
-        throw generationHttpError(
-          410,
-          'EVENTS_EXPIRED',
-          '이벤트 보관 기간이 만료되었습니다.',
-        );
-      if (after > row.lastEventId)
-        throw new BadRequestException(
-          'Event cursor is ahead of the generation',
-        );
-      const batch = await tx
-        .select()
-        .from(events)
-        .where(
-          and(
-            eq(events.generationId, id),
-            gt(events.eventId, after),
-            lte(events.eventId, row.lastEventId),
-          ),
-        )
-        .orderBy(asc(events.eventId))
-        .limit(64);
-      return { row, events: batch };
-    });
+      .orderBy(asc(events.eventId))
+      .limit(64)
+      .as('batch');
+    // One statement sees the same MVCC snapshot for metadata and events, even
+    // during publish/cleanup. No row lock competes with the generation writer.
+    // LEFT JOIN preserves metadata when caught up, expired, or ahead of the cursor.
+    const rows = await this.db
+      .select({
+        row: {
+          status: jobs.status,
+          lastEventId: jobs.lastEventId,
+          eventsPurged: jobs.eventsPurged,
+          eventsExpireAt: jobs.eventsExpireAt,
+        },
+        event: { eventId: batch.eventId, type: batch.type, data: batch.data },
+      })
+      .from(jobs)
+      .leftJoinLateral(batch, sql`true`)
+      .where(and(eq(jobs.id, id), eq(jobs.sessionId, sessionId)))
+      .orderBy(asc(batch.eventId));
+    const row = rows[0]?.row;
+    if (!row) throw new NotFoundException('Generation not found');
+    if (
+      row.eventsPurged ||
+      (row.eventsExpireAt && row.eventsExpireAt.getTime() <= Date.now())
+    )
+      throw generationHttpError(
+        410,
+        'EVENTS_EXPIRED',
+        '이벤트 보관 기간이 만료되었습니다.',
+      );
+    if (after > row.lastEventId)
+      throw new BadRequestException('Event cursor is ahead of the generation');
+    return { row, events: rows.flatMap(({ event }) => (event ? [event] : [])) };
   }
 }

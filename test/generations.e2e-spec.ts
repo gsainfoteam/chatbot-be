@@ -47,6 +47,7 @@ const done = 'data: [DONE]\n\n';
 const root = '/api/v1/widget/generations';
 
 suite('durable generations with PostgreSQL and two instances', () => {
+  const queries: string[] = [];
   let client: ReturnType<typeof postgres>,
     admin: ReturnType<typeof postgres>,
     db: Database;
@@ -178,6 +179,7 @@ suite('durable generations with PostgreSQL and two instances', () => {
     client = postgres(url!, {
       max: 10,
       connection: { search_path: testSchema },
+      debug: (_connection, query) => queries.push(query),
     });
     const migrations = readdirSync('drizzle')
       .filter((f) =>
@@ -230,6 +232,7 @@ suite('durable generations with PostgreSQL and two instances', () => {
     }
   });
   beforeEach(async () => {
+    queries.length = 0;
     await client.unsafe(
       'truncate chat_generation_events, chat_generation_inputs, chat_generations, message_feedbacks, messages, sessions, usage_daily, widget_keys cascade',
     );
@@ -451,6 +454,240 @@ suite('durable generations with PostgreSQL and two instances', () => {
     expect(ids).toEqual([2, 3, 4, 5, 6]);
     expect((await repoB.get(session.sessionId, claimed.row.id)).text).toBe(
       '가나다',
+    );
+  });
+
+  it('replays only SSE metadata and events in one SELECT, including empty and invalid cursors', async () => {
+    const { row } = await repoA.accept(session, input(), []);
+    const claimed = (await repoA.claim(randomUUID()))!;
+    await repoA.publish(row.id, claimed.row.owner!, 'content', '본문');
+    queries.length = 0;
+    const batch = await repoB.replay(session.sessionId, row.id, 2);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatch(/^select /i);
+    expect(queries[0]).not.toMatch(
+      /\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b|"text"|"sources"|"steps"/i,
+    );
+    expect(batch.row).toEqual({
+      status: 'running',
+      lastEventId: 3,
+      eventsPurged: false,
+      eventsExpireAt: null,
+    });
+    expect(batch.events).toEqual([
+      {
+        eventId: 3,
+        type: 'content',
+        data: { generationId: row.id, delta: '본문' },
+      },
+    ]);
+    expect((await repoB.replay(session.sessionId, row.id, 3)).events).toEqual(
+      [],
+    );
+    await expect(
+      repoB.replay(session.sessionId, row.id, 4),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      repoB.replay(session.sessionId, randomUUID(), 0),
+    ).rejects.toMatchObject({ status: 404 });
+    await repoA.complete(row.id, claimed.row.owner!, {}, 0);
+    const caughtUp = await appB.inject({
+      method: 'GET',
+      url: `${root}/${row.id}/events?after=4`,
+      headers: auth,
+    });
+    expect(caughtUp.statusCode).toBe(200);
+    expect(caughtUp.body).toBe('');
+  });
+
+  it.each([2147483648, Number.MAX_SAFE_INTEGER])(
+    'preserves HTTP cursor errors and 404/410 precedence for large cursor %s',
+    async (cursor) => {
+      const { row } = await repoA.accept(session, input(), []);
+      const request = (id: string, header: boolean) =>
+        appB.inject({
+          method: 'GET',
+          url: `${root}/${id}/events${header ? '' : `?after=${cursor}`}`,
+          headers: header ? { ...auth, 'last-event-id': String(cursor) } : auth,
+        });
+      for (const header of [false, true]) {
+        const ahead = await request(row.id, header);
+        expect(ahead.statusCode).toBe(400);
+        expect(ahead.json().message).toBe(
+          'Event cursor is ahead of the generation',
+        );
+        expect((await request(randomUUID(), header)).statusCode).toBe(404);
+      }
+      await repoA.cancel(session.sessionId, row.id);
+      await db
+        .update(schema.chatGenerations)
+        .set({ eventsExpireAt: new Date(0) })
+        .where(eq(schema.chatGenerations.id, row.id));
+      for (const header of [false, true]) {
+        const expired = await request(row.id, header);
+        expect(expired.statusCode).toBe(410);
+        expect(expired.json().code).toBe('EVENTS_EXPIRED');
+      }
+    },
+  );
+
+  it.each(['publish', 'cleanup'] as const)(
+    'reads a complete committed batch without waiting for an in-flight %s transaction',
+    async (operation) => {
+      const { row } = await repoA.accept(session, input(), []);
+      const claimed = (await repoA.claim(randomUUID()))!;
+      await repoA.publish(row.id, claimed.row.owner!, 'content', '기존');
+      if (operation === 'cleanup')
+        await repoA.complete(row.id, claimed.row.owner!, {}, 0);
+      const before = await repoB.replay(session.sessionId, row.id, 2);
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      let staged!: () => void;
+      const ready = new Promise<void>((resolve) => (staged = resolve));
+      const writer = db.transaction(async (tx) => {
+        if (operation === 'publish') {
+          await tx.insert(schema.chatGenerationEvents).values({
+            generationId: row.id,
+            eventId: 4,
+            type: 'content',
+            data: { generationId: row.id, delta: '신규' },
+          });
+          await tx
+            .update(schema.chatGenerations)
+            .set({ lastEventId: 4, text: '기존신규' })
+            .where(eq(schema.chatGenerations.id, row.id));
+        } else {
+          await tx
+            .delete(schema.chatGenerationEvents)
+            .where(eq(schema.chatGenerationEvents.generationId, row.id));
+          await tx
+            .update(schema.chatGenerations)
+            .set({ eventsPurged: true })
+            .where(eq(schema.chatGenerations.id, row.id));
+        }
+        staged();
+        await pending;
+      });
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([ready, writer]);
+        // A locking replay would wait for the writer and fail this deadline.
+        const during = await Promise.race([
+          repoB.replay(session.sessionId, row.id, 2),
+          new Promise<never>((_resolve, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error('Replay waited for the writer')),
+              1000,
+            );
+          }),
+        ]);
+        expect(during).toEqual(before);
+      } finally {
+        clearTimeout(timeout);
+        release();
+        await writer;
+      }
+      if (operation === 'publish') {
+        const after = await repoB.replay(
+          session.sessionId,
+          row.id,
+          before.row.lastEventId,
+        );
+        expect(after.row.lastEventId).toBe(4);
+        expect(after.events).toEqual([
+          {
+            eventId: 4,
+            type: 'content',
+            data: { generationId: row.id, delta: '신규' },
+          },
+        ]);
+      } else {
+        await expect(
+          repoB.replay(session.sessionId, row.id, 2),
+        ).rejects.toMatchObject({
+          status: 410,
+          response: { code: 'EVENTS_EXPIRED' },
+        });
+      }
+    },
+  );
+
+  it('reconnects across instances and multiple 64-event batches without gaps or duplicate event IDs', async () => {
+    const { row } = await repoA.accept(session, input(), []);
+    const claimed = (await repoA.claim(randomUUID()))!;
+    const deltas = Array.from({ length: 133 }, (_, i) => `조각${i}.`);
+    for (const delta of deltas.slice(0, 130))
+      await repoA.publish(row.id, claimed.row.owner!, 'content', delta);
+    const disconnect = new AbortController();
+    const response = await fetch(
+      (await appA.getUrl()) + `${root}/${row.id}/events?after=2`,
+      { headers: auth, signal: disconnect.signal },
+    );
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const received: Array<{
+      id: number;
+      event: string;
+      data: Record<string, unknown>;
+    }> = [];
+    const parse = (frame: string) => ({
+      id: Number(frame.match(/^id: (\d+)$/m)![1]),
+      event: frame.match(/^event: (.+)$/m)![1],
+      data: JSON.parse(frame.match(/^data: (.+)$/m)![1]) as Record<
+        string,
+        unknown
+      >,
+    });
+    try {
+      while (received.length < 64) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error('Stream ended before the first batch');
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let end: number;
+        while (received.length < 64 && (end = buffer.indexOf('\n\n')) !== -1) {
+          received.push(parse(buffer.slice(0, end)));
+          buffer = buffer.slice(end + 2);
+        }
+      }
+    } finally {
+      disconnect.abort();
+      await reader.cancel().catch(() => {});
+    }
+    // Resume from the last applied event; any unread socket bytes must be replayed.
+    for (const delta of deltas.slice(130))
+      await repoA.publish(row.id, claimed.row.owner!, 'content', delta);
+    const resumed = await fetch(
+      (await appB.getUrl()) + `${root}/${row.id}/events`,
+      { headers: { ...auth, 'last-event-id': String(received.at(-1)!.id) } },
+    );
+    const body = resumed.text();
+    const completed = (await repoA.complete(
+      row.id,
+      claimed.row.owner!,
+      {},
+      0,
+    ))!;
+    const replayed = await body;
+    received.push(...replayed.trim().split('\n\n').map(parse));
+    expect(completed.answerMessageId).toBeTruthy();
+    expect(received).toEqual([
+      ...deltas.map((delta, i) => ({
+        id: i + 3,
+        event: 'content',
+        data: { generationId: row.id, delta },
+      })),
+      {
+        id: deltas.length + 3,
+        event: 'completed',
+        data: {
+          generationId: row.id,
+          answerMessageId: completed.answerMessageId,
+        },
+      },
+    ]);
+    expect((await repoB.get(session.sessionId, row.id)).text).toBe(
+      deltas.join(''),
     );
   });
 

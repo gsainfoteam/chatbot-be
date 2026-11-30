@@ -98,7 +98,7 @@ describe('generation SSE subscriber isolation', () => {
   it('does not start SSE after a disconnect during initial replay and releases its slot', async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => (release = resolve));
-    const { connect, transport } = fixture(
+    const { connect, transport, repository } = fixture(
       jest.fn(async () => {
         await pending;
         return finished;
@@ -106,11 +106,49 @@ describe('generation SSE subscriber isolation', () => {
     );
     const connections = Array.from({ length: 4 }, () => connect());
     connections[0].raw.emit('close');
-    release();
-    await Promise.all(connections.map(({ request }) => request));
+    try {
+      const reconnect = connect();
+      await expect(reconnect.request).rejects.toMatchObject({
+        status: 429,
+        response: { code: 'SUBSCRIPTION_LIMIT' },
+      });
+      expect(reconnect.reply.header).toHaveBeenCalledWith('Retry-After', '1');
+      expect(repository.replay).toHaveBeenCalledTimes(4);
+    } finally {
+      release();
+      await Promise.all(connections.map(({ request }) => request));
+    }
     expect(transport.prepareSse).toHaveBeenCalledTimes(3);
     expect(connections[0].raw.listenerCount('close')).toBe(0);
-    await expect(connect().request).resolves.toBeUndefined();
+
+    let releaseReconnections!: () => void;
+    const pendingReconnections = new Promise<void>(
+      (resolve) => (releaseReconnections = resolve),
+    );
+    repository.replay.mockImplementation(async () => {
+      await pendingReconnections;
+      return finished;
+    });
+    const reconnections = Array.from({ length: 4 }, () => connect());
+    const settled = Promise.allSettled(
+      reconnections.map(({ request }) => request),
+    );
+    try {
+      const extra = connect();
+      await expect(extra.request).rejects.toMatchObject({
+        status: 429,
+        response: { code: 'SUBSCRIPTION_LIMIT' },
+      });
+      expect(extra.reply.header).toHaveBeenCalledWith('Retry-After', '1');
+    } finally {
+      releaseReconnections();
+      await settled;
+    }
+    expect((await settled).map(({ status }) => status)).toEqual(
+      Array(4).fill('fulfilled'),
+    );
+    expect(repository.replay).toHaveBeenCalledTimes(8);
+    expect(transport.prepareSse).toHaveBeenCalledTimes(7);
   });
 
   it('disconnects a slow subscriber without cancelling the generation or retaining a pending event queue', async () => {

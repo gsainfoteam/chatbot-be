@@ -466,7 +466,7 @@ suite('durable generations with PostgreSQL and two instances', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0]).toMatch(/^select /i);
     expect(queries[0]).not.toMatch(
-      /for (share|update)|"text"|"sources"|"steps"/i,
+      /\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b|"text"|"sources"|"steps"/i,
     );
     expect(batch.row).toEqual({
       status: 'running',
@@ -499,6 +499,37 @@ suite('durable generations with PostgreSQL and two instances', () => {
     expect(caughtUp.statusCode).toBe(200);
     expect(caughtUp.body).toBe('');
   });
+
+  it.each([2147483648, Number.MAX_SAFE_INTEGER])(
+    'preserves HTTP cursor errors and 404/410 precedence for large cursor %s',
+    async (cursor) => {
+      const { row } = await repoA.accept(session, input(), []);
+      const request = (id: string, header: boolean) =>
+        appB.inject({
+          method: 'GET',
+          url: `${root}/${id}/events${header ? '' : `?after=${cursor}`}`,
+          headers: header ? { ...auth, 'last-event-id': String(cursor) } : auth,
+        });
+      for (const header of [false, true]) {
+        const ahead = await request(row.id, header);
+        expect(ahead.statusCode).toBe(400);
+        expect(ahead.json().message).toBe(
+          'Event cursor is ahead of the generation',
+        );
+        expect((await request(randomUUID(), header)).statusCode).toBe(404);
+      }
+      await repoA.cancel(session.sessionId, row.id);
+      await db
+        .update(schema.chatGenerations)
+        .set({ eventsExpireAt: new Date(0) })
+        .where(eq(schema.chatGenerations.id, row.id));
+      for (const header of [false, true]) {
+        const expired = await request(row.id, header);
+        expect(expired.statusCode).toBe(410);
+        expect(expired.json().code).toBe('EVENTS_EXPIRED');
+      }
+    },
+  );
 
   it.each(['publish', 'cleanup'] as const)(
     'reads a complete committed batch without waiting for an in-flight %s transaction',
@@ -595,10 +626,18 @@ suite('durable generations with PostgreSQL and two instances', () => {
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    const received: Array<{ id: number; data: { delta?: string } }> = [];
+    const received: Array<{
+      id: number;
+      event: string;
+      data: Record<string, unknown>;
+    }> = [];
     const parse = (frame: string) => ({
       id: Number(frame.match(/^id: (\d+)$/m)![1]),
-      data: JSON.parse(frame.match(/^data: (.+)$/m)![1]) as { delta?: string },
+      event: frame.match(/^event: (.+)$/m)![1],
+      data: JSON.parse(frame.match(/^data: (.+)$/m)![1]) as Record<
+        string,
+        unknown
+      >,
     });
     try {
       while (received.length < 64) {
@@ -623,16 +662,30 @@ suite('durable generations with PostgreSQL and two instances', () => {
       { headers: { ...auth, 'last-event-id': String(received.at(-1)!.id) } },
     );
     const body = resumed.text();
-    await repoA.complete(row.id, claimed.row.owner!, {}, 0);
+    const completed = (await repoA.complete(
+      row.id,
+      claimed.row.owner!,
+      {},
+      0,
+    ))!;
     const replayed = await body;
     received.push(...replayed.trim().split('\n\n').map(parse));
-    expect(received.map(({ id }) => id)).toEqual(
-      Array.from({ length: deltas.length + 1 }, (_, i) => i + 3),
-    );
-    expect(received.map(({ data }) => data.delta ?? '').join('')).toBe(
-      deltas.join(''),
-    );
-    expect(replayed).toContain('event: completed');
+    expect(completed.answerMessageId).toBeTruthy();
+    expect(received).toEqual([
+      ...deltas.map((delta, i) => ({
+        id: i + 3,
+        event: 'content',
+        data: { generationId: row.id, delta },
+      })),
+      {
+        id: deltas.length + 3,
+        event: 'completed',
+        data: {
+          generationId: row.id,
+          answerMessageId: completed.answerMessageId,
+        },
+      },
+    ]);
     expect((await repoB.get(session.sessionId, row.id)).text).toBe(
       deltas.join(''),
     );

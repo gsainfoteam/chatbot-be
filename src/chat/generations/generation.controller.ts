@@ -265,6 +265,8 @@ export class GenerationController {
     // Reserve before the first await so concurrent opens cannot bypass the limit.
     this.subscriptions.set(session.sessionId, count + 1);
     const closed = new AbortController();
+    // Keep the slot until in-flight replay settles, even after disconnect, so
+    // reconnects cannot bypass the bound on concurrent database work.
     const close = () => closed.abort();
     reply.raw.once('close', close);
     let heartbeatAt = Date.now();

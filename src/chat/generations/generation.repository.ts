@@ -607,7 +607,9 @@ export class GenerationRepository {
       .where(
         and(
           eq(events.generationId, jobs.id),
-          gt(events.eventId, after),
+          // Cursors accept safe JS integers, including values beyond int4.
+          // Cast the parameter so HTTP validation can reject an ahead cursor.
+          gt(events.eventId, sql`${after}::bigint`),
           lte(events.eventId, jobs.lastEventId),
         ),
       )

@@ -202,11 +202,12 @@ export class GenerationWorker
         const history = await this.chat.getMessagesForContext(
           row.sessionId,
           new Date(work.historyBefore),
+          work.conversationId,
         );
         const result = await this.platform.generate(
           { sessionId: row.sessionId, widgetKeyId },
           {
-            localConversationId: row.sessionId,
+            localConversationId: work.conversationId ?? row.sessionId,
             question: work.question,
             images: work.images.map((i) => ({ id: i.id })),
             history: widgetHistory(history),
@@ -223,7 +224,7 @@ export class GenerationWorker
         );
         metadata = {
           platform: {
-            localConversationId: row.sessionId,
+            localConversationId: work.conversationId ?? row.sessionId,
             imageSummary: result.analysis?.summary,
             outcome: result.outcome,
           },
@@ -241,6 +242,7 @@ export class GenerationWorker
           {
             persistUserMessage: false,
             historyBefore: new Date(work.historyBefore),
+            conversationId: work.conversationId,
             widgetKeyId,
             signal: controller.signal,
             onStep,
@@ -308,7 +310,12 @@ export class GenerationWorker
       const completed = await this.repository.complete(
         row.id,
         this.owner,
-        metadata,
+        {
+          ...metadata,
+          ...(work.conversationId
+            ? { conversationId: work.conversationId }
+            : {}),
+        },
         usage.total_tokens,
       );
       if (completed?.status === 'completed' && unanswered) {

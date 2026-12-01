@@ -262,7 +262,13 @@ describe('ChatOrchestrationService', () => {
       generateFinalResponseStream: jest.fn(async () => finalStream),
     };
     const chatService = {
-      getMessagesForContext: jest.fn(async () => options.history ?? []),
+      getMessagesForContext: jest.fn(
+        async (
+          _sessionId: string,
+          _beforeCreatedAt?: Date,
+          _conversationId?: string,
+        ) => options.history ?? [],
+      ),
       createMessage: jest.fn(async (_sessionId: string, dto: unknown) => ({
         id: 'message-id',
         ...(dto as Record<string, unknown>),
@@ -397,6 +403,26 @@ describe('ChatOrchestrationService', () => {
       agentLoopService,
     };
   }
+
+  it('threads conversation scope through context lookup and both saved messages', async () => {
+    const { run, chatService } = setup(createCatalog());
+    const before = new Date();
+    await run('졸업요건 알려줘', {
+      conversationId: 'conversation-a',
+      historyBefore: before,
+    });
+    expect(chatService.getMessagesForContext).toHaveBeenCalledWith(
+      'session-id',
+      before,
+      'conversation-a',
+    );
+    for (const [, dto] of chatService.createMessage.mock.calls) {
+      expect(dto).toMatchObject({
+        metadata: { conversationId: 'conversation-a' },
+      });
+    }
+    expect(chatService.createMessage).toHaveBeenCalledTimes(2);
+  });
 
   it('records document reasoning tokens together with final response tokens', async () => {
     const { run, llmClient, chatService, usageService } =

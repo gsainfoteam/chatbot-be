@@ -73,6 +73,7 @@ interface ProcessUserQuestionStreamOptions {
   diagnostics?: TurnDiagnostics;
   persistUserMessage?: boolean;
   historyBefore?: Date;
+  conversationId?: string;
   /** 에이전트 재탐색 진행 단계를 받는다. 빠른 경로에서는 호출되지 않는다. */
   onStep?: (step: AgentStep) => void;
   /** 위젯별 기능(예: Ziggle 공지) 허용 여부를 판단하는 데 쓴다. */
@@ -605,6 +606,7 @@ export class ChatOrchestrationService {
       const pastMessagesRaw = await this.chatService.getMessagesForContext(
         sessionId,
         options.historyBefore,
+        options.conversationId,
       );
       const historyMessages: LlmMessage[] = [...pastMessagesRaw]
         .reverse()
@@ -616,6 +618,9 @@ export class ChatOrchestrationService {
         await this.chatService.createMessage(sessionId, {
           role: MessageRole.USER,
           content: userQuestion,
+          ...(options.conversationId
+            ? { metadata: { conversationId: options.conversationId } }
+            : {}),
         });
         this.logger.log(`[PERF] createMessage(user): ${Date.now() - t0}ms`);
       }
@@ -854,6 +859,7 @@ export class ChatOrchestrationService {
         diagnostics,
         persistUserMessage: options.persistUserMessage,
         historyBefore: options.historyBefore,
+        conversationId: options.conversationId,
         widgetKeyId: options.widgetKeyId,
         onStep: (step) => this.chatStreamTransport.writeStep(reply, step),
       });
@@ -938,6 +944,9 @@ export class ChatOrchestrationService {
             content: streamResult.accumulatedContent,
             metadata: {
               ...(options.assistantMetadata ?? {}),
+              ...(options.conversationId
+                ? { conversationId: options.conversationId }
+                : {}),
               evaluation: diagnostics,
               model: streamResult.model || undefined,
               usage,

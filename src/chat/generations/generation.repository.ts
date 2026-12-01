@@ -186,6 +186,12 @@ export class GenerationRepository {
           session.sessionId,
           input.originalAnswerMessageId!,
           (metadata) => {
+            if (
+              (metadata?.conversationId ?? undefined) !== input.conversationId
+            )
+              throw new BadRequestException(
+                'Original conversation does not match',
+              );
             const platform = metadata?.platform as
               | {
                   localConversationId?: string;
@@ -198,7 +204,8 @@ export class GenerationRepository {
               .sort();
             if (
               (expected.length &&
-                platform?.localConversationId !== session.sessionId) ||
+                platform?.localConversationId !==
+                  (input.conversationId ?? session.sessionId)) ||
               JSON.stringify(expected) !==
                 JSON.stringify(input.images.map((i) => i.id))
             )
@@ -220,20 +227,26 @@ export class GenerationRepository {
           {
             role: MessageRole.USER,
             content: question || '[이미지 첨부]',
-            metadata: images.length
-              ? {
-                  platform: {
-                    localConversationId: session.sessionId,
-                    question,
-                    images: images.map(({ id, width, height, size }) => ({
-                      id,
-                      width,
-                      height,
-                      size,
-                    })),
-                  },
-                }
-              : undefined,
+            metadata: {
+              ...(input.conversationId
+                ? { conversationId: input.conversationId }
+                : {}),
+              ...(images.length
+                ? {
+                    platform: {
+                      localConversationId:
+                        input.conversationId ?? session.sessionId,
+                      question,
+                      images: images.map(({ id, width, height, size }) => ({
+                        id,
+                        width,
+                        height,
+                        size,
+                      })),
+                    },
+                  }
+                : {}),
+            },
           },
           tx,
         );
@@ -256,6 +269,9 @@ export class GenerationRepository {
       await tx.insert(inputs).values({
         generationId: row.id,
         work: {
+          ...(input.conversationId
+            ? { conversationId: input.conversationId }
+            : {}),
           question,
           historyBefore: historyBefore.toISOString(),
           images,

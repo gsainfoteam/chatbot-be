@@ -20,6 +20,7 @@ export function parseGenerationInput(
       (k) =>
         ![
           'clientRequestId',
+          'conversationId',
           'kind',
           'question',
           'images',
@@ -28,6 +29,11 @@ export function parseGenerationInput(
     )
   )
     throw new BadRequestException('Unknown field');
+  if (
+    p.conversationId !== undefined &&
+    (typeof p.conversationId !== 'string' || !isUUID(p.conversationId))
+  )
+    throw new BadRequestException('conversationId must be a UUID');
   if (
     typeof p.clientRequestId !== 'string' ||
     !isUUID(p.clientRequestId) ||
@@ -69,6 +75,9 @@ export function parseGenerationInput(
     throw new BadRequestException('Duplicate image ID');
   return {
     clientRequestId: p.clientRequestId.toLowerCase(),
+    ...(typeof p.conversationId === 'string'
+      ? { conversationId: p.conversationId.toLowerCase() }
+      : {}),
     kind: p.kind,
     question: parsed.question,
     ...(p.originalAnswerMessageId
@@ -85,6 +94,10 @@ export function generationFingerprint(input: GenerationInput): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
+        // Omit for legacy requests so already-accepted fingerprints still match.
+        ...(input.conversationId
+          ? { conversationId: input.conversationId }
+          : {}),
         kind: input.kind,
         question: input.question,
         originalAnswerMessageId: input.originalAnswerMessageId ?? null,

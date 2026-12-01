@@ -197,12 +197,14 @@ export class ChatService {
   async getMessagesForContext(
     sessionId: string,
     beforeCreatedAt?: Date,
+    conversationId?: string,
   ): Promise<ChatMessageDto[]> {
     const result = await this.getMessages(
       sessionId,
       undefined,
       CONTEXT_MESSAGE_LIMIT,
       beforeCreatedAt,
+      conversationId ?? null,
     );
     return result.messages;
   }
@@ -212,9 +214,19 @@ export class ChatService {
     cursor?: string,
     limit: number = 20,
     beforeCreatedAt?: Date,
+    conversationId?: string | null,
   ): Promise<PaginatedMessagesDto> {
     // cursor 기반 페이징 쿼리 구성
     const conditions = [eq(messages.sessionId, sessionId)];
+    // undefined is the unfiltered history listing. null is legacy widget context;
+    // it must never absorb messages belonging to explicit browser conversations.
+    if (conversationId !== undefined) {
+      conditions.push(
+        conversationId === null
+          ? sql`${messages.metadata}->>'conversationId' IS NULL`
+          : sql`${messages.metadata}->>'conversationId' = ${conversationId}`,
+      );
+    }
 
     if (beforeCreatedAt) {
       conditions.push(lt(messages.createdAt, beforeCreatedAt));

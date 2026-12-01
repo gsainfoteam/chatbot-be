@@ -11,7 +11,7 @@ const MAX_FINDING_CHARS = 300;
  * 그 출처는 대개 질문과 무관한 페이지라 사실로 남기면 엉뚱한 링크만 늘어난다.
  */
 const ABSENCE_SENTENCE =
-  /(찾을|확인할|알)\s*수\s*없|찾지\s*못|(정보|결과|내용|자료)\S{0,2}\s*없(?!이)|검색\s*결과\s*없음|명확하지\s*않|공개되지\s*않/;
+  /(찾을|확인할|알)\s*수\s*없|찾지\s*못|확인하지\s*못|(정보|결과|내용|자료)\S{0,2}\s*없(?!이)|검색\s*결과\s*없음|명확하지\s*않|공개되지\s*않/;
 
 export type DomainPolicy = {
   /** 비어 있으면 모든 도메인 허용 */
@@ -32,6 +32,21 @@ export type WebSourceRef = {
 };
 
 export type WebFinding = { text: string; sources: WebSourceRef[] };
+
+/** Search uncertainty must survive filtering; it is context, never citation evidence. */
+export function extractSearchLimitations(content: string): string[] {
+  return content
+    .split(/\n\s*\n/)
+    .filter((paragraph) => ABSENCE_SENTENCE.test(paragraph))
+    .map((paragraph) =>
+      paragraph
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .trim()
+        .slice(0, 600),
+    )
+    .filter(Boolean)
+    .slice(0, 3);
+}
 
 /** `gist.ac.kr`은 `www.gist.ac.kr`, `academic.gist.ac.kr`도 포함한다. */
 export function matchesDomain(

@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsInt,
@@ -152,6 +153,11 @@ export class EnvironmentVariables {
   @IsEnum(LlmProvider)
   LLM_PROVIDER?: LlmProvider;
 
+  // Applied only to GPT-6.1 Sol on either gateway. provider-default omits it.
+  @IsOptional()
+  @IsIn(['low', 'medium', 'high', 'provider-default'])
+  CHAT_REASONING_EFFORT?: string;
+
   // Letsur AI Gateway Configuration (required when LLM_PROVIDER=letsur)
   @ValidateIf(
     (o: EnvironmentVariables) =>
@@ -270,6 +276,13 @@ export class EnvironmentVariables {
   @Max(120000)
   AGENT_TIME_BUDGET_MS?: number;
 
+  /** 조사 모델의 제공자별 요청 제한(ms). 기본 30000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  AGENT_LLM_TIMEOUT_MS?: number;
+
   /** 도구를 고르는 라운드에 쓸 모델 티어. 기본 normal. */
   @IsOptional()
   @IsEnum(AgentModelTier)
@@ -319,7 +332,12 @@ export class EnvironmentVariables {
   @Transform(parseBooleanEnv(false))
   WEB_SEARCH_ENABLED?: boolean;
 
-  /** 그라운딩을 쓸 Gemini 모델. lite 모델은 검색을 하지 않는다. 기본 gemini-2.5-flash. */
+  /** 검색 API 선택. 미설정 시 기존 Google grounding 경로를 유지한다. */
+  @IsOptional()
+  @IsIn(['google', 'responses'])
+  WEB_SEARCH_BACKEND?: string;
+
+  /** 검색 모델. Google 기본 gemini-2.5-flash, Responses 기본 gpt-5.4-mini. */
   @IsOptional()
   @IsString()
   WEB_SEARCH_MODEL?: string;

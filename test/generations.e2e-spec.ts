@@ -1067,6 +1067,135 @@ suite('durable generations with PostgreSQL and two instances', () => {
     expect(await db.select().from(schema.chatGenerations)).toHaveLength(1);
   });
 
+  it('isolates conversation context, legacy context, retries, images and regeneration within one session', async () => {
+    await db
+      .update(schema.widgetKeys)
+      .set({ questionLimit: null, questionLimitWindowSeconds: null });
+    const chat = appA.get(ChatService);
+    const a = randomUUID(),
+      b = randomUUID();
+    const completed = async (
+      body: ReturnType<typeof payload> & { conversationId?: string },
+    ) => {
+      const response = await post(body);
+      expect(response.statusCode).toBe(202);
+      return until(
+        () => snapshot(response.json().generationId),
+        (s) => s.status === 'completed',
+      );
+    };
+    const legacy = await completed(payload());
+    const request = { ...payload(), conversationId: a };
+    const first = await completed(request);
+    expect(producer.mock.calls.at(-1)?.[2].conversationId).toBe(a);
+    const second = await completed({ ...payload(), conversationId: b });
+    const ids = (
+      rows: Awaited<ReturnType<ChatService['getMessagesForContext']>>,
+    ) => rows.map((m) => m.id).sort();
+    expect(
+      ids(await chat.getMessagesForContext(session.sessionId, undefined, a)),
+    ).toEqual([first.userMessageId, first.answerMessageId].sort());
+    expect(
+      ids(await chat.getMessagesForContext(session.sessionId, undefined, b)),
+    ).toEqual([second.userMessageId, second.answerMessageId].sort());
+    expect(ids(await chat.getMessagesForContext(session.sessionId))).toEqual(
+      [legacy.userMessageId, legacy.answerMessageId].sort(),
+    );
+    expect(
+      await chat.getMessagesForContext(
+        session.sessionId,
+        undefined,
+        randomUUID(),
+      ),
+    ).toEqual([]);
+    expect(
+      await chat.getMessagesForContext(randomUUID(), undefined, a),
+    ).toEqual([]);
+    expect((await post(request)).statusCode).toBe(200);
+    expect((await post({ ...request, conversationId: b })).statusCode).toBe(
+      409,
+    );
+
+    // Image path receives exactly A's prior turns, despite B and legacy turns in the session.
+    const imageId = randomUUID();
+    const response = await appA.inject({
+      method: 'POST',
+      url: root,
+      ...form(
+        { ...payload(), conversationId: a, images: [{ id: imageId }] },
+        imageId,
+      ),
+    });
+    expect(response.statusCode).toBe(202);
+    await until(
+      () => snapshot(response.json().generationId),
+      (s) => s.status === 'completed',
+    );
+    expect(imageProducer.mock.calls[0][1]).toMatchObject({
+      localConversationId: a,
+    });
+    expect(
+      imageProducer.mock.calls[0][1].history
+        .map((m: { id: string }) => m.id)
+        .sort(),
+    ).toEqual([first.userMessageId, first.answerMessageId].sort());
+    expect(
+      await chat.getMessagesForContext(session.sessionId, undefined, a),
+    ).toHaveLength(4);
+
+    await chat.upsertMessageFeedback(session.sessionId, first.answerMessageId, {
+      rating: 'BAD' as never,
+    });
+    const retry = {
+      clientRequestId: randomUUID(),
+      kind: 'regenerate',
+      originalAnswerMessageId: first.answerMessageId,
+    };
+    // Both legacy text/image callers omit the scope. Reject before consuming
+    // regeneration, so the scoped generation API can still accept this answer.
+    await expect(
+      chat.getAnswerRegenerationTarget(
+        session.sessionId,
+        first.answerMessageId,
+      ),
+    ).rejects.toThrow('Original conversation does not match');
+    expect((await post({ ...retry, conversationId: b })).statusCode).toBe(400);
+    expect((await post(retry)).statusCode).toBe(400);
+    const regenerated = await post({ ...retry, conversationId: a });
+    expect(regenerated.statusCode).toBe(202);
+    await until(
+      () => snapshot(regenerated.json().generationId),
+      (s) => s.status === 'completed',
+    );
+    expect(producer.mock.calls.at(-1)?.[2].conversationId).toBe(a);
+    expect(
+      await chat.getMessagesForContext(
+        session.sessionId,
+        producer.mock.calls.at(-1)?.[2].historyBefore,
+        a,
+      ),
+    ).toEqual([]);
+  });
+
+  it('applies the context limit after filtering the conversation', async () => {
+    const a = randomUUID(),
+      b = randomUUID();
+    const base = Date.now() - 60000;
+    await db.insert(schema.messages).values(
+      Array.from({ length: 16 }, (_, i) => ({
+        sessionId: session.sessionId,
+        role: 'assistant' as const,
+        content: String(i),
+        metadata: { conversationId: i < 8 ? a : b },
+        createdAt: new Date(base + i * 1000),
+      })),
+    );
+    const rows = await appA
+      .get(ChatService)
+      .getMessagesForContext(session.sessionId, undefined, a);
+    expect(rows.map((m) => m.content)).toEqual(['7', '6', '5', '4', '3']);
+  });
+
   it('persists verified image input before 202 and recovers without upload; different bytes conflict', async () => {
     const id = randomUUID(),
       body = { ...payload(), images: [{ id }] };

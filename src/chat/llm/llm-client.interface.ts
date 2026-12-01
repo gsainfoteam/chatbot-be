@@ -12,9 +12,16 @@ import type {
 
 export const LLM_CLIENT = Symbol('LLM_CLIENT');
 
+export type WebSearchCallOptions = Pick<
+  LlmCallOptions,
+  'max_tokens' | 'timeoutMs' | 'signal'
+> & { allowedDomains?: readonly string[] };
+
 export type LlmCallOptions = {
   /** Preserve the tier when providers use different model IDs (or share IDs). */
   modelType?: LlmModelType;
+  /** Local measurement context only; never sent in provider request bodies. */
+  trace?: { runId: string; stage: string; round?: number };
   temperature?: number;
   max_tokens?: number;
   /** axios request timeout in milliseconds (default 15000) */
@@ -32,6 +39,12 @@ export type LlmCallOptions = {
  * Letsur / OpenRouter 등 프로바이더 구현체가 이 계약을 따릅니다.
  */
 export interface LlmClient {
+  /** Responses API web search with provider-supplied citation annotations. */
+  searchWithWeb(
+    messages: LlmMessage[],
+    model: string,
+    options?: WebSearchCallOptions,
+  ): Promise<GroundedSearchResponse>;
   getModel(type: LlmModelType): string;
 
   callLLM(

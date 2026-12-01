@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   eventCursor,
   generationFingerprint,
@@ -18,6 +18,42 @@ describe('generation request identity and cursors', () => {
   const files = [
     { id: image, mimeType: 'image/png', bytes: Buffer.from('image') },
   ];
+  it('separates conversations in the fingerprint while retaining legacy retry identity', () => {
+    const legacy = parseGenerationInput(payload, files, session);
+    const conversationId = randomUUID();
+    const scoped = parseGenerationInput(
+      { ...payload, conversationId: conversationId.toUpperCase() },
+      files,
+      session,
+    );
+    expect(scoped.conversationId).toBe(conversationId);
+    expect(generationFingerprint(scoped)).not.toBe(
+      generationFingerprint(legacy),
+    );
+    expect(generationFingerprint(scoped)).not.toBe(
+      generationFingerprint({ ...scoped, conversationId: randomUUID() }),
+    );
+    expect(generationFingerprint(legacy)).toBe(
+      createHash('sha256')
+        .update(
+          JSON.stringify({
+            kind: legacy.kind,
+            question: legacy.question,
+            originalAnswerMessageId: null,
+            images: legacy.images,
+          }),
+        )
+        .digest('hex'),
+    );
+  });
+  it.each([null, '', 5, [], {}, 'not-a-uuid'])(
+    'rejects invalid conversationId %p',
+    (conversationId) => {
+      expect(() =>
+        parseGenerationInput({ ...payload, conversationId }, files, session),
+      ).toThrow('conversationId');
+    },
+  );
   it('canonicalizes meaningful input independent of JSON order/whitespace and UUID casing', () => {
     const first = parseGenerationInput(payload, files, session);
     const second = parseGenerationInput(

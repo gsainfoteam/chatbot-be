@@ -23,6 +23,8 @@ export interface GenerationError {
 }
 export interface GenerationInput {
   clientRequestId: string;
+  /** Stable per browser conversation, scoped by the authenticated session. */
+  conversationId?: string;
   kind: 'chat' | 'regenerate';
   question: string;
   originalAnswerMessageId?: string;
@@ -30,6 +32,7 @@ export interface GenerationInput {
 }
 /** Private execution input, removed atomically on every terminal transition. */
 export interface GenerationWork {
+  conversationId?: string;
   question: string;
   historyBefore: string;
   images: NormalizedPlatformImage[];

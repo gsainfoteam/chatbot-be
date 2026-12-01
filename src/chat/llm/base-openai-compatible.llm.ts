@@ -1,3 +1,4 @@
+import { llmErrorKind } from './llm-error';
 import { Logger, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
@@ -6,7 +7,12 @@ import { catchError } from 'rxjs/operators';
 import { AxiosError } from 'axios';
 import type { Readable } from 'stream';
 import { inspect } from 'node:util';
-import type { LlmClient, LlmCallOptions } from './llm-client.interface';
+import type {
+  LlmClient,
+  LlmCallOptions,
+  WebSearchCallOptions,
+} from './llm-client.interface';
+import { parseResponsesWebSearch } from './responses-web-search';
 import type {
   GoogleSearchGrounding,
   GroundedSearchResponse,
@@ -123,7 +129,8 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
 
       return response.data;
     } catch (error) {
-      this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
+      if (llmErrorKind(error) !== 'cancelled')
+        this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
       throw error;
     }
   }
@@ -191,7 +198,8 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
 
       return response.data;
     } catch (error) {
-      this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
+      if (llmErrorKind(error) !== 'cancelled')
+        this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
       throw error;
     }
   }
@@ -220,6 +228,7 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
           {
             headers: this.buildHeaders(),
             timeout: options?.timeoutMs ?? 15000,
+            signal: options?.signal,
           },
         )
         .pipe(
@@ -239,9 +248,45 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
     const data = response.data;
     return {
       content: data.choices?.[0]?.message?.content ?? '',
+      finishReason: data.choices?.[0]?.finish_reason,
       grounding: parseGoogleSearchGrounding(data.vertex_ai_grounding_metadata),
       usage: data.usage,
     };
+  }
+
+  async searchWithWeb(
+    messages: LlmMessage[],
+    model: string,
+    options?: WebSearchCallOptions,
+  ): Promise<GroundedSearchResponse> {
+    const response = await firstValueFrom(
+      this.httpService.post(
+        `${this.baseUrl}/responses`,
+        {
+          model,
+          input: messages,
+          store: false,
+          tools: [
+            {
+              type: 'web_search',
+              ...(options?.allowedDomains?.length
+                ? { filters: { allowed_domains: options.allowedDomains } }
+                : {}),
+            },
+          ],
+          tool_choice: 'required',
+          max_tool_calls: 3,
+          reasoning: { effort: 'low' },
+          max_output_tokens: options?.max_tokens ?? 1500,
+        },
+        {
+          headers: this.buildHeaders(),
+          timeout: options?.timeoutMs ?? 15000,
+          signal: options?.signal,
+        },
+      ),
+    );
+    return parseResponsesWebSearch(response.data);
   }
 
   protected buildHeaders(): Record<string, string> {
@@ -254,6 +299,10 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
   }
 
   protected logApiError(error: AxiosError, requestLogSummary: unknown): void {
+    if (llmErrorKind(error) === 'cancelled') {
+      this.logger.debug(`${this.providerLabel} request cancelled`);
+      return;
+    }
     const statusCode = error.response?.status;
     const responseData = error.response?.data;
     const hasImages = (
@@ -324,6 +373,14 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
       request.max_completion_tokens = request.max_tokens;
       delete request.max_tokens;
       delete request.temperature;
+      // Keep other model defaults intact. GPT-6.1 Sol defaults to medium;
+      // grounded chatbot answers use low unless explicitly rolled back.
+      if (/^(?:openai\/)?gpt-6\.1-sol(?:$|-)/i.test(request.model)) {
+        const effort =
+          this.configService.get<string>('CHAT_REASONING_EFFORT') ?? 'low';
+        if (effort === 'low' || effort === 'medium' || effort === 'high')
+          request.reasoning_effort = effort;
+      }
     }
   }
 

@@ -105,6 +105,8 @@ export type AgentRunResult = {
   rounds: number;
   stopReason: AgentStopReason;
   assessment?: ResearchAssessment;
+  /** Collected after the last valid assessment; relevance still needs checking. */
+  postAssessmentPaths?: string[];
   elapsedMs?: number;
   model?: string;
   maxRounds?: number;

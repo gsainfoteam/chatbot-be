@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { llmErrorKind } from '../llm/llm-error';
 import { maskPersonalInfo } from './tools/ziggle/notice-text';
 import {
   FINISH_RESEARCH,
@@ -43,6 +45,7 @@ const MAX_TOOL_CALLS_PER_ROUND = 4;
 const AGENT_ROUND_MAX_TOKENS = 2_000;
 
 export type AgentRunInput = {
+  runId?: string;
   question: string;
   signal?: AbortSignal;
   history: LlmMessage[];
@@ -96,6 +99,7 @@ export class AgentLoopService {
   async run(input: AgentRunInput): Promise<AgentRunResult> {
     input.signal?.throwIfAborted();
     const startedAt = Date.now();
+    const runId = input.runId ?? randomUUID();
     const enabledNames = new Set(
       input.enabledTools ?? [SEARCH_DOCUMENTS_TOOL_NAME],
     );
@@ -117,6 +121,7 @@ export class AgentLoopService {
     const pendingCandidates = new Set<string>();
     const callCounts = new Map<string, number>();
     let assessment: ResearchAssessment | undefined;
+    let assessedPaths: ReadonlySet<string> | undefined;
     const emit = (step: AgentStep) => {
       step = {
         ...step,
@@ -178,8 +183,6 @@ export class AgentLoopService {
       );
     }
 
-    const toolDefinitions = [...tools.values()].map((tool) => tool.definition);
-    toolDefinitions.push(finishResearchTool);
     const model = this.llmClient.getModel(this.config.modelTier);
     let rounds = 0;
     let stopReason: AgentStopReason = 'max-rounds';
@@ -194,27 +197,75 @@ export class AgentLoopService {
 
       rounds += 1;
       let message: LlmMessage | undefined;
+      const decisionStarted = performance.now();
+      const timeoutMs = this.config.enforceTimeBudget
+        ? Math.min(remainingMs, this.config.llmTimeoutMs)
+        : this.config.llmTimeoutMs;
+      let decisionOutcome = 'ok';
+      let finishReason: string | null | undefined;
+      let totalTokens: number | undefined;
       try {
         const response = await this.llmClient.callLLM(messages, model, {
           modelType: this.config.modelTier,
-          tools: toolDefinitions,
+          trace: { runId, stage: 'research-decision', round: rounds },
+          // Do not invite calls the server would reject anyway. Limits and
+          // evidence validation are unchanged; only executable tools are shown.
+          tools: [
+            ...[...tools]
+              .filter(
+                ([name, tool]) =>
+                  (callCounts.get(name) ?? 0) < (tool.maxCalls ?? 12) &&
+                  !(
+                    name === SEARCH_WEB_TOOL_NAME && state.get('web.exhausted')
+                  ),
+              )
+              .map(([, tool]) => tool.definition),
+            finishResearchTool,
+          ],
           tool_choice: 'auto',
           parallel_tool_calls: true,
           temperature: 0,
           max_tokens: AGENT_ROUND_MAX_TOKENS,
-          timeoutMs: this.config.enforceTimeBudget
-            ? Math.min(remainingMs, 15000)
-            : 15000,
+          timeoutMs,
           signal: input.signal,
         });
+        totalTokens = response.usage?.total_tokens;
+        finishReason = response.choices?.[0]?.finish_reason;
         addUsage(input.usage, response.usage);
         message = response.choices?.[0]?.message;
       } catch (error) {
+        decisionOutcome = input.signal?.aborted
+          ? 'cancelled'
+          : llmErrorKind(error);
+        input.signal?.throwIfAborted();
         this.logger.warn(
           `Agent round ${rounds} failed; answering with collected documents: ${describeError(error)}`,
         );
         stopReason = 'llm-error';
         break;
+      } finally {
+        this.logger.log(
+          JSON.stringify({
+            event: 'agent-decision',
+            runId,
+            round: rounds,
+            model,
+            timeoutMs,
+            elapsedMs: Math.round(performance.now() - decisionStarted),
+            outcome: decisionOutcome,
+            finishReason,
+            totalTokens,
+            inputMessages: messages.length,
+            inputChars: messages.reduce(
+              (sum, item) =>
+                sum +
+                (typeof item.content === 'string' ? item.content.length : 0),
+              0,
+            ),
+            toolCalls:
+              message?.tool_calls?.map((call) => call.function.name) ?? [],
+          }),
+        );
       }
 
       const toolCalls = message?.tool_calls ?? [];
@@ -234,27 +285,40 @@ export class AgentLoopService {
         toolCalls.length === 1 &&
         toolCalls[0].function.name === FINISH_RESEARCH
       ) {
-        assessment =
+        const proposedAssessment =
           readResearchAssessment(
             toolCalls[0].function.arguments,
             collected.paths(),
           ) ?? undefined;
+        const untriedWeb =
+          proposedAssessment?.outcome !== 'complete' &&
+          tools.has(SEARCH_WEB_TOOL_NAME) &&
+          !(state.get('agent.completedTools') as Set<string>).has(
+            SEARCH_WEB_TOOL_NAME,
+          ) &&
+          (callCounts.get(SEARCH_WEB_TOOL_NAME) ?? 0) <
+            (tools.get(SEARCH_WEB_TOOL_NAME)!.maxCalls ?? 12);
         if (
-          assessment &&
+          proposedAssessment &&
           [...pendingCandidates].every((path) =>
-            assessment?.skippedCandidates?.some((c) => c.path === path),
+            proposedAssessment.skippedCandidates?.some((c) => c.path === path),
           )
         ) {
-          stopReason =
-            assessment.outcome === 'complete' ? 'ready' : 'exhausted';
-          break;
+          // Keep the last validated evidence selection and uncertainty even if
+          // further research hits a round/time limit or a provider failure.
+          assessment = proposedAssessment;
+          assessedPaths = collected.paths();
+          if (!untriedWeb) {
+            stopReason =
+              assessment.outcome === 'complete' ? 'ready' : 'exhausted';
+            break;
+          }
         }
-        assessment = undefined;
         messages.push({
           role: 'tool',
           tool_call_id: toolCalls[0].id,
           name: FINISH_RESEARCH,
-          content: `종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다: ${[...pendingCandidates].join(', ')}. 실제 자료 경로와 미해결 질문을 명시하거나 추가 조사하세요.`,
+          content: `${untriedWeb ? '미해결 질문이 있고 search_web을 아직 시도하지 않았습니다. 내부 문서와 활성화된 공지를 확인한 뒤 웹에서 남은 항목을 확인하고 추가 근거를 반영해 finish_research를 다시 호출하세요.\n' : ''}종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다.\n사용 가능한 evidencePaths: ${JSON.stringify([...collected.paths()])}\n아직 읽지 않은 candidate: ${JSON.stringify([...pendingCandidates])}\n위 경로를 정확히 사용하세요. 관련 후보는 추가 조사하고, 제외할 후보는 정확한 candidate 경로와 이유를 skippedCandidates에 넣으세요. 확인하지 못한 항목은 unresolvedQuestions에 남기세요. 확보하지 않은 /summary 경로는 근거가 아닙니다.`,
         });
         continue;
       }
@@ -290,7 +354,8 @@ export class AgentLoopService {
           collected.add(result.documents ?? [], result.usedResources ?? []);
           collected.addSources(result.sources ?? []);
           for (const candidate of result.candidates ?? [])
-            pendingCandidates.add(candidate);
+            if (!collected.paths().has(candidate))
+              pendingCandidates.add(candidate);
           for (const candidate of result.resolvedCandidates ?? [])
             pendingCandidates.delete(candidate);
         }
@@ -326,6 +391,13 @@ export class AgentLoopService {
       rounds,
       stopReason,
       assessment,
+      ...(assessedPaths
+        ? {
+            postAssessmentPaths: [...collected.paths()].filter(
+              (path) => !assessedPaths.has(path),
+            ),
+          }
+        : {}),
       elapsedMs: Date.now() - startedAt,
       model,
       maxRounds: this.config.maxRounds,

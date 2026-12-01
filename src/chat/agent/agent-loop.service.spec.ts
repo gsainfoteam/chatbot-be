@@ -456,6 +456,71 @@ describe('AgentLoopService', () => {
         }
       ).tools.map((tool) => tool.function.name);
 
+    it('stops offering notice reads after their four-call limit', async () => {
+      const ids = [301, 302, 303, 304];
+      const { run, callLLM, ziggle } = setup(
+        [
+          response([noticeCall('search', ['장학생'])]),
+          response(ids.map((id) => readNoticeCall(`read-${id}`, id))),
+          response(undefined, 'DONE'),
+        ],
+        {
+          notices: ids.map((id) => ({
+            id,
+            title: '장학생 선발',
+            summary: null,
+          })),
+          noticeBodies: Object.fromEntries(
+            ids.map((id) => [id, '<p>신청 요건</p>']),
+          ),
+        },
+      );
+
+      await run({ enabledTools: ['search_notices', 'get_notice'] });
+
+      expect(ziggle.getNoticeBody).toHaveBeenCalledTimes(4);
+      const offered = (
+        callLLM.mock.calls[2][2] as {
+          tools: Array<{ function: { name: string } }>;
+        }
+      ).tools.map((tool) => tool.function.name);
+      expect(offered).not.toContain('get_notice');
+      expect(offered).toContain('finish_research');
+      expect(toolNames(callLLM)).toContain('get_notice');
+    });
+
+    it('stops offering web search after it returns no grounded findings', async () => {
+      const { run, callLLM, webSearch } = setup([
+        response([toolCall('docs', '도서관')]),
+        response([
+          {
+            id: 'web',
+            type: 'function',
+            function: {
+              name: 'search_web',
+              arguments: JSON.stringify({
+                query: 'GIST 도서관',
+                reason: '웹 확인',
+              }),
+            },
+          },
+        ]),
+        response(undefined, 'DONE'),
+      ]);
+
+      await run({ enabledTools: ['search_documents', 'search_web'] });
+
+      expect(webSearch.search).toHaveBeenCalledTimes(1);
+      const offered = (
+        callLLM.mock.calls[2][2] as {
+          tools: Array<{ function: { name: string } }>;
+        }
+      ).tools.map((tool) => tool.function.name);
+      expect(offered).not.toContain('search_web');
+      expect(offered).toContain('finish_research');
+      expect(toolNames(callLLM)).toContain('search_web');
+    });
+
     it('offers only the document search unless more tools are enabled', async () => {
       const { run, callLLM } = setup([]);
 
@@ -651,13 +716,14 @@ describe('AgentLoopService', () => {
       await run({ enabledTools: ['search_documents', 'search_web'] });
 
       const options = callLLM.mock.calls[0][2] as { timeoutMs: number };
-      expect(options.timeoutMs).toBe(15000);
+      expect(options.timeoutMs).toBe(30000);
       expect(options.timeoutMs).toBeLessThanOrEqual(35000);
     });
 
-    it('keeps the normal budget without the web tool', async () => {
+    it('caps the request by the remaining research budget when explicitly enabled', async () => {
       const { run, callLLM } = setup([], {
         config: {
+          AGENT_ENFORCE_TIME_BUDGET: true,
           AGENT_TIME_BUDGET_MS: 20000,
           AGENT_WEB_TIME_BUDGET_MS: 35000,
         },
@@ -667,6 +733,32 @@ describe('AgentLoopService', () => {
 
       const options = callLLM.mock.calls[0][2] as { timeoutMs: number };
       expect(options.timeoutMs).toBeLessThanOrEqual(20000);
+    });
+
+    it('propagates explicit cancellation rather than treating it as a model failure', async () => {
+      const { run, callLLM } = setup([]);
+      const controller = new AbortController();
+      callLLM.mockImplementationOnce(async () => {
+        controller.abort();
+        throw Object.assign(new Error('cancelled'), { code: 'ERR_CANCELED' });
+      });
+      await expect(run({ signal: controller.signal })).rejects.toThrow();
+      expect(callLLM).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses a configurable research timeout and correlates the round', async () => {
+      const { run, callLLM } = setup([], {
+        config: { AGENT_LLM_TIMEOUT_MS: 22000 },
+      });
+      await run({ runId: 'generation-test' });
+      expect(callLLM.mock.calls[0][2]).toMatchObject({
+        timeoutMs: 22000,
+        trace: {
+          runId: 'generation-test',
+          stage: 'research-decision',
+          round: 1,
+        },
+      });
     });
 
     it('collects web findings as a document with web sources', async () => {
@@ -727,6 +819,123 @@ it('finishes only with a structured assessment referencing collected evidence', 
   expect(result.assessment?.unresolvedQuestions).toEqual(['마감일']);
 });
 
+it.each(['partial', 'complete'] as const)(
+  'requires an available untried web search only for %s evidence',
+  async (outcome) => {
+    const finish = (id: string): LlmToolCall => ({
+      id,
+      type: 'function',
+      function: {
+        name: 'finish_research',
+        arguments: JSON.stringify({
+          outcome,
+          evidencePaths: ['문서/규정'],
+          unresolvedQuestions: outcome === 'partial' ? ['이용료'] : [],
+          reason: '확인한 자료',
+        }),
+      },
+    });
+    const { run, webSearch, callLLM } = setup(
+      [
+        response([toolCall('docs', '규정')]),
+        response([finish('first')]),
+        response([
+          {
+            id: 'web',
+            type: 'function',
+            function: {
+              name: 'search_web',
+              arguments: JSON.stringify({
+                query: 'GIST 이용료',
+                reason: '미확인 요금 확인',
+              }),
+            },
+          },
+        ]),
+        response([finish('last')]),
+      ],
+      { config: { AGENT_MAX_ROUNDS: 4 } },
+    );
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(webSearch.search).toHaveBeenCalledTimes(
+      outcome === 'partial' ? 1 : 0,
+    );
+    expect(callLLM).toHaveBeenCalledTimes(outcome === 'partial' ? 4 : 2);
+    expect(result.assessment?.outcome).toBe(outcome);
+  },
+);
+
+it('does not reopen a notice candidate already read when another search returns it', async () => {
+  const { run } = setup(
+    [
+      response([noticeCall('first', ['장학'])]),
+      response([readNoticeCall('read', 42)]),
+      response([noticeCall('second', ['선발'])]),
+      response([
+        {
+          id: 'finish',
+          type: 'function',
+          function: {
+            name: 'finish_research',
+            arguments: JSON.stringify({
+              outcome: 'complete',
+              evidencePaths: ['ziggle-notice/42'],
+              unresolvedQuestions: [],
+              reason: '원문에서 기간과 자격을 확인함',
+            }),
+          },
+        },
+      ]),
+    ],
+    {
+      config: { AGENT_MAX_ROUNDS: 6 },
+      notices: [{ id: 42, title: '장학 선발', summary: null }],
+      noticeBodies: { 42: '신청 기간과 지원 자격' },
+    },
+  );
+  const result = await run({ enabledTools: ['search_notices', 'get_notice'] });
+  expect(result.stopReason).toBe('ready');
+  expect(result.rounds).toBe(4);
+});
+
+it('rejects nonexistent summary evidence and gives exact valid paths for correction', async () => {
+  const finish = (path: string): LlmToolCall => ({
+    id: 'finish-' + path,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome: 'complete',
+        evidencePaths: [path],
+        unresolvedQuestions: [],
+        reason: '원문 확인',
+      }),
+    },
+  });
+  const { run, callLLM } = setup(
+    [
+      response([noticeCall('search', ['장학'])]),
+      response([readNoticeCall('read', 42)]),
+      response([finish('ziggle-notice/42/summary')]),
+      response([finish('ziggle-notice/42')]),
+    ],
+    {
+      config: { AGENT_MAX_ROUNDS: 6 },
+      notices: [{ id: 42, title: '장학', summary: null }],
+      noticeBodies: { 42: '기간과 자격' },
+    },
+  );
+  const result = await run({ enabledTools: ['search_notices', 'get_notice'] });
+  expect(result.rounds).toBe(4);
+  expect(result.stopReason).toBe('ready');
+  const history = callLLM.mock.calls[3][0] as LlmMessage[];
+  expect(history.find((m) => m.name === 'finish_research')?.content).toContain(
+    '사용 가능한 evidencePaths: ["ziggle-notice/42"]',
+  );
+});
+
 it('continues from a weak seed through a summaryless notice to its body', async () => {
   const { run, ziggle } = setup(
     [
@@ -749,4 +958,159 @@ it('continues from a weak seed through a summaryless notice to its body', async 
   expect(result.documents.some((d) => d.path === 'ziggle-notice/42')).toBe(
     true,
   );
+});
+
+describe('validated assessment survives extra research', () => {
+  const finish = (path = '문서/규정'): LlmToolCall => ({
+    id: 'finish-' + path,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome: 'partial',
+        evidencePaths: [path],
+        unresolvedQuestions: ['이용료'],
+        reason: '요금 미확인',
+      }),
+    },
+  });
+  it.each(['max-rounds', 'llm-error', 'invalid-reassessment'])(
+    'keeps selected evidence and unknowns on %s',
+    async (ending) => {
+      const responses = [
+        response([toolCall('docs', '규정')]),
+        response([finish()]),
+      ];
+      const { run } = setup(
+        [
+          ...responses,
+          ...(ending === 'llm-error'
+            ? [new Error('timeout')]
+            : ending === 'invalid-reassessment'
+              ? [response([finish('missing')])]
+              : []),
+        ],
+        { config: { AGENT_MAX_ROUNDS: ending === 'max-rounds' ? 2 : 3 } },
+      );
+      const result = await run({
+        enabledTools: ['search_documents', 'search_web'],
+      });
+      expect(result.stopReason).toBe(
+        ending === 'llm-error' ? 'llm-error' : 'max-rounds',
+      );
+      expect(result.assessment).toMatchObject({
+        outcome: 'partial',
+        evidencePaths: ['문서/규정'],
+        unresolvedQuestions: ['이용료'],
+      });
+    },
+  );
+  it('does not retain an invalid assessment without a previous valid one', async () => {
+    const { run } = setup(
+      [response([toolCall('docs', '규정')]), response([finish('missing')])],
+      {
+        config: { AGENT_MAX_ROUNDS: 2 },
+      },
+    );
+    expect(
+      (await run({ enabledTools: ['search_documents', 'search_web'] }))
+        .assessment,
+    ).toBeUndefined();
+  });
+});
+
+describe('evidence collected after an assessment', () => {
+  const finish = (
+    outcome: 'partial' | 'complete' = 'partial',
+  ): LlmToolCall => ({
+    id: 'finish-' + outcome,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome,
+        evidencePaths: ['문서/규정'],
+        unresolvedQuestions: outcome === 'partial' ? ['이용료'] : [],
+        reason: '근거 평가',
+      }),
+    },
+  });
+  const web: LlmToolCall = {
+    id: 'web',
+    type: 'function',
+    function: {
+      name: 'search_web',
+      arguments: JSON.stringify({ query: '이용료', reason: '요금 확인' }),
+    },
+  };
+  const finding = {
+    text: '학생 이용료는 27000원이다.',
+    sources: [
+      {
+        url: 'https://gist.ac.kr/fee',
+        domain: 'gist.ac.kr',
+        official: true,
+        resolved: true,
+      },
+    ],
+  };
+  const initial = () => [
+    response([toolCall('docs', '규정')]),
+    response([finish()]),
+    response([web]),
+  ];
+  it.each(['max-rounds', 'llm-error', 'unassessed'] as const)(
+    'retains new web evidence separately from the previous assessment on %s',
+    async (ending) => {
+      const { run } = setup(
+        [
+          ...initial(),
+          ...(ending === 'llm-error'
+            ? [new Error('timeout')]
+            : ending === 'unassessed'
+              ? [response(undefined, 'DONE')]
+              : []),
+        ],
+        {
+          config: { AGENT_MAX_ROUNDS: ending === 'max-rounds' ? 3 : 4 },
+          webFindings: [finding],
+        },
+      );
+      const result = await run({
+        enabledTools: ['search_documents', 'search_web'],
+        seed: {
+          documents: [{ path: 'rejected', content: '이미 제외된 자료' }],
+          usedResources: [],
+        },
+      });
+      const webPath = result.documents.find((d) =>
+        d.path.startsWith('web-search/'),
+      )!.path;
+      expect(result.stopReason).toBe(ending);
+      expect(result.assessment?.evidencePaths).toEqual(['문서/규정']);
+      expect(result.assessment?.unresolvedQuestions).toEqual(['이용료']);
+      expect(result.postAssessmentPaths).toEqual([webPath]);
+      expect(result.postAssessmentPaths).not.toContain('rejected');
+    },
+  );
+  it('lets a new valid assessment exclude a new document again', async () => {
+    const { run } = setup([...initial(), response([finish('complete')])], {
+      config: { AGENT_MAX_ROUNDS: 4 },
+      webFindings: [finding],
+    });
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(result.assessment?.outcome).toBe('complete');
+    expect(result.assessment?.evidencePaths).toEqual(['문서/규정']);
+    expect(result.postAssessmentPaths).toEqual([]);
+  });
+  it('does not treat an empty web result as additional evidence', async () => {
+    const { run } = setup(initial(), { config: { AGENT_MAX_ROUNDS: 3 } });
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(result.postAssessmentPaths).toEqual([]);
+    expect(result.assessment?.unresolvedQuestions).toEqual(['이용료']);
+  });
 });

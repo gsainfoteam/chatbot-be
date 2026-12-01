@@ -92,6 +92,12 @@ export class GenerationController {
             ],
             properties: {
               clientRequestId: { type: 'string', format: 'uuid' },
+              conversationId: {
+                type: 'string',
+                format: 'uuid',
+                description:
+                  '대화창별 고정 UUID. 생략 시 기존 위젯 context. 인증 세션 안에서만 유효합니다.',
+              },
               kind: { type: 'string', enum: ['chat', 'regenerate'] },
               question: { type: 'string', maxLength: 4000 },
               originalAnswerMessageId: { type: 'string', format: 'uuid' },
@@ -115,7 +121,7 @@ export class GenerationController {
               payload: {
                 type: 'string',
                 description:
-                  'JSON {clientRequestId,kind,question?,originalAnswerMessageId?,images:[{id}]}. 각 첨부는 image_<UUID> 파일 필드로 전송합니다.',
+                  'JSON {clientRequestId,conversationId?,kind,question?,originalAnswerMessageId?,images:[{id}]}. 각 첨부는 image_<UUID> 파일 필드로 전송합니다.',
               },
             },
             additionalProperties: { type: 'string', format: 'binary' },

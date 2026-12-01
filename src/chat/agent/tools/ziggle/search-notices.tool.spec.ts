@@ -119,6 +119,25 @@ describe('SearchNoticesTool', () => {
       },
     ]);
     expect(result.content).toContain('요약 없음. 필요하면 get_notice');
+    expect(result.content).toContain('[candidate=ziggle-notice/9]');
+    expect(result.content).not.toContain('path=ziggle-notice/9/summary');
+    expect(result.candidates).toEqual(['ziggle-notice/9']);
+  });
+
+  it('never advertises a capped summary as registered evidence', async () => {
+    const { tool } = setup({
+      장학: Array.from({ length: 6 }, (_, i) => notice(i + 1, '장학 공지')),
+    });
+    const result = await tool.execute({ keywords: ['장학'] }, context());
+    const advertised = [...result.content.matchAll(/\[path=([^\]]+)\]/g)].map(
+      (match) => match[1],
+    );
+    expect(advertised.sort()).toEqual(
+      result.documents!.map((doc) => doc.path).sort(),
+    );
+    expect(result.documents).toHaveLength(5);
+    expect(result.candidates).toEqual(['ziggle-notice/1']);
+    expect(result.content).toContain('[candidate=ziggle-notice/1]');
   });
 
   it('masks personal numbers in summaries', async () => {

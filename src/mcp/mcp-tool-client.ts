@@ -40,14 +40,18 @@ export class McpToolClient {
       { name: 'GIST Chatbot', version: '1.0.0' },
       { capabilities: {} },
     );
-    client.onerror = (error) =>
+    let closing = false;
+    client.onerror = (error) => {
+      if (closing && /AbortError|aborted/i.test(String(error))) return;
       this.logger.debug(`MCP client error: ${String(error)}`);
+    };
     const transport = new StreamableHTTPClientTransport(
       new URL(this.config.url),
       { requestInit: { headers: this.config.headers, signal } },
     );
 
     const abort = () => {
+      closing = true;
       void transport.close().catch(() => undefined);
     };
     signal?.addEventListener('abort', abort, { once: true });
@@ -75,6 +79,7 @@ export class McpToolClient {
       );
       return { text, isError: Boolean(result.isError) };
     } finally {
+      closing = true;
       signal?.removeEventListener('abort', abort);
       await transport.close().catch(() => undefined);
       await client.close().catch(() => undefined);

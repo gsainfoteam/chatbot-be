@@ -716,13 +716,14 @@ describe('AgentLoopService', () => {
       await run({ enabledTools: ['search_documents', 'search_web'] });
 
       const options = callLLM.mock.calls[0][2] as { timeoutMs: number };
-      expect(options.timeoutMs).toBe(15000);
+      expect(options.timeoutMs).toBe(30000);
       expect(options.timeoutMs).toBeLessThanOrEqual(35000);
     });
 
-    it('keeps the normal budget without the web tool', async () => {
+    it('caps the request by the remaining research budget when explicitly enabled', async () => {
       const { run, callLLM } = setup([], {
         config: {
+          AGENT_ENFORCE_TIME_BUDGET: true,
           AGENT_TIME_BUDGET_MS: 20000,
           AGENT_WEB_TIME_BUDGET_MS: 35000,
         },
@@ -732,6 +733,32 @@ describe('AgentLoopService', () => {
 
       const options = callLLM.mock.calls[0][2] as { timeoutMs: number };
       expect(options.timeoutMs).toBeLessThanOrEqual(20000);
+    });
+
+    it('propagates explicit cancellation rather than treating it as a model failure', async () => {
+      const { run, callLLM } = setup([]);
+      const controller = new AbortController();
+      callLLM.mockImplementationOnce(async () => {
+        controller.abort();
+        throw Object.assign(new Error('cancelled'), { code: 'ERR_CANCELED' });
+      });
+      await expect(run({ signal: controller.signal })).rejects.toThrow();
+      expect(callLLM).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses a configurable research timeout and correlates the round', async () => {
+      const { run, callLLM } = setup([], {
+        config: { AGENT_LLM_TIMEOUT_MS: 22000 },
+      });
+      await run({ runId: 'generation-test' });
+      expect(callLLM.mock.calls[0][2]).toMatchObject({
+        timeoutMs: 22000,
+        trace: {
+          runId: 'generation-test',
+          stage: 'research-decision',
+          round: 1,
+        },
+      });
     });
 
     it('collects web findings as a document with web sources', async () => {

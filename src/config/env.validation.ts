@@ -276,6 +276,13 @@ export class EnvironmentVariables {
   @Max(120000)
   AGENT_TIME_BUDGET_MS?: number;
 
+  /** 조사 모델의 제공자별 요청 제한(ms). 기본 30000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  AGENT_LLM_TIMEOUT_MS?: number;
+
   /** 도구를 고르는 라운드에 쓸 모델 티어. 기본 normal. */
   @IsOptional()
   @IsEnum(AgentModelTier)

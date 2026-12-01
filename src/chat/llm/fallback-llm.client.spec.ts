@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Readable } from 'node:stream';
 import { of, throwError } from 'rxjs';
@@ -249,5 +250,59 @@ describe('Letsur to OpenRouter fallback', () => {
       client.searchWithGoogle(messages as never, 'gemini-search'),
     ).rejects.toThrow();
     expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('provider timing diagnostics', () => {
+  it('correlates a timed-out primary and successful fallback without prompt data', async () => {
+    const log = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      const { client, post } = setup();
+      post.mockReturnValueOnce(
+        throwError(() =>
+          Object.assign(new Error('deadline'), { code: 'ECONNABORTED' }),
+        ),
+      );
+      await client.callLLM(messages, client.getModel('normal'), {
+        modelType: 'normal',
+        timeoutMs: 30000,
+        trace: { runId: 'run-1', stage: 'research-decision', round: 3 },
+      });
+      const records = log.mock.calls
+        .map(([value]) => {
+          try {
+            return JSON.parse(String(value));
+          } catch {
+            return {};
+          }
+        })
+        .filter((record) => record.event === 'llm-attempt');
+      expect(records).toHaveLength(2);
+      expect(records[0]).toMatchObject({
+        provider: 'letsur',
+        outcome: 'timeout',
+        fallback: false,
+        timeoutMs: 30000,
+        runId: 'run-1',
+        round: 3,
+      });
+      expect(records[1]).toMatchObject({
+        provider: 'openrouter',
+        outcome: 'ok',
+        fallback: true,
+        timeoutMs: 30000,
+        callId: records[0].callId,
+      });
+      expect(records.every((record) => record.elapsedMs >= 0)).toBe(true);
+      expect(JSON.stringify(records)).not.toContain('안녕하세요');
+      for (const call of post.mock.calls) {
+        expect(call[2].timeout).toBe(30000);
+        expect(call[1]).not.toHaveProperty('trace');
+      }
+    } finally {
+      log.mockRestore();
+    }
   });
 });

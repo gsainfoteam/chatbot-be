@@ -1,3 +1,4 @@
+import { llmErrorKind } from './llm-error';
 import { Logger, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
@@ -128,7 +129,8 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
 
       return response.data;
     } catch (error) {
-      this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
+      if (llmErrorKind(error) !== 'cancelled')
+        this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
       throw error;
     }
   }
@@ -196,7 +198,8 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
 
       return response.data;
     } catch (error) {
-      this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
+      if (llmErrorKind(error) !== 'cancelled')
+        this.logger.error(`Error calling ${this.providerLabel}: ${error}`);
       throw error;
     }
   }
@@ -296,6 +299,10 @@ export abstract class BaseOpenAiCompatibleLlm implements LlmClient {
   }
 
   protected logApiError(error: AxiosError, requestLogSummary: unknown): void {
+    if (llmErrorKind(error) === 'cancelled') {
+      this.logger.debug(`${this.providerLabel} request cancelled`);
+      return;
+    }
     const statusCode = error.response?.status;
     const responseData = error.response?.data;
     const hasImages = (

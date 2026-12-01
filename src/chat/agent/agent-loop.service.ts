@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { llmErrorKind } from '../llm/llm-error';
 import { maskPersonalInfo } from './tools/ziggle/notice-text';
 import {
   FINISH_RESEARCH,
@@ -43,6 +45,7 @@ const MAX_TOOL_CALLS_PER_ROUND = 4;
 const AGENT_ROUND_MAX_TOKENS = 2_000;
 
 export type AgentRunInput = {
+  runId?: string;
   question: string;
   signal?: AbortSignal;
   history: LlmMessage[];
@@ -96,6 +99,7 @@ export class AgentLoopService {
   async run(input: AgentRunInput): Promise<AgentRunResult> {
     input.signal?.throwIfAborted();
     const startedAt = Date.now();
+    const runId = input.runId ?? randomUUID();
     const enabledNames = new Set(
       input.enabledTools ?? [SEARCH_DOCUMENTS_TOOL_NAME],
     );
@@ -192,9 +196,17 @@ export class AgentLoopService {
 
       rounds += 1;
       let message: LlmMessage | undefined;
+      const decisionStarted = performance.now();
+      const timeoutMs = this.config.enforceTimeBudget
+        ? Math.min(remainingMs, this.config.llmTimeoutMs)
+        : this.config.llmTimeoutMs;
+      let decisionOutcome = 'ok';
+      let finishReason: string | null | undefined;
+      let totalTokens: number | undefined;
       try {
         const response = await this.llmClient.callLLM(messages, model, {
           modelType: this.config.modelTier,
+          trace: { runId, stage: 'research-decision', round: rounds },
           // Do not invite calls the server would reject anyway. Limits and
           // evidence validation are unchanged; only executable tools are shown.
           tools: [
@@ -213,19 +225,46 @@ export class AgentLoopService {
           parallel_tool_calls: true,
           temperature: 0,
           max_tokens: AGENT_ROUND_MAX_TOKENS,
-          timeoutMs: this.config.enforceTimeBudget
-            ? Math.min(remainingMs, 15000)
-            : 15000,
+          timeoutMs,
           signal: input.signal,
         });
+        totalTokens = response.usage?.total_tokens;
+        finishReason = response.choices?.[0]?.finish_reason;
         addUsage(input.usage, response.usage);
         message = response.choices?.[0]?.message;
       } catch (error) {
+        decisionOutcome = input.signal?.aborted
+          ? 'cancelled'
+          : llmErrorKind(error);
+        input.signal?.throwIfAborted();
         this.logger.warn(
           `Agent round ${rounds} failed; answering with collected documents: ${describeError(error)}`,
         );
         stopReason = 'llm-error';
         break;
+      } finally {
+        this.logger.log(
+          JSON.stringify({
+            event: 'agent-decision',
+            runId,
+            round: rounds,
+            model,
+            timeoutMs,
+            elapsedMs: Math.round(performance.now() - decisionStarted),
+            outcome: decisionOutcome,
+            finishReason,
+            totalTokens,
+            inputMessages: messages.length,
+            inputChars: messages.reduce(
+              (sum, item) =>
+                sum +
+                (typeof item.content === 'string' ? item.content.length : 0),
+              0,
+            ),
+            toolCalls:
+              message?.tool_calls?.map((call) => call.function.name) ?? [],
+          }),
+        );
       }
 
       const toolCalls = message?.tool_calls ?? [];

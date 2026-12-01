@@ -69,6 +69,7 @@ import { WebSearchClient } from '../agent/tools/web/web-search.client';
 export type { ResourceInfo };
 
 interface ProcessUserQuestionStreamOptions {
+  generationId?: string;
   signal?: AbortSignal;
   diagnostics?: TurnDiagnostics;
   persistUserMessage?: boolean;
@@ -244,7 +245,7 @@ export class ChatOrchestrationService {
     usage: LlmUsage,
     options: Pick<
       ProcessUserQuestionStreamOptions,
-      'onStep' | 'widgetKeyId' | 'signal' | 'diagnostics'
+      'onStep' | 'widgetKeyId' | 'signal' | 'diagnostics' | 'generationId'
     >,
     /** 빠른 경로 답변이 답변 불가로 시작해 다시 찾을 때: 첫 검색 결과를 재사용하고 에이전트로 간다. */
     retry?: { initial: RelevantResourceContents },
@@ -302,6 +303,7 @@ export class ChatOrchestrationService {
     };
     try {
       const agentResult = await this.agentLoopService.run({
+        runId: options.generationId,
         question: userQuestion,
         signal: options.signal,
         history: historyMessages,

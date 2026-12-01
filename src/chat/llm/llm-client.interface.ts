@@ -20,6 +20,8 @@ export type WebSearchCallOptions = Pick<
 export type LlmCallOptions = {
   /** Preserve the tier when providers use different model IDs (or share IDs). */
   modelType?: LlmModelType;
+  /** Local measurement context only; never sent in provider request bodies. */
+  trace?: { runId: string; stage: string; round?: number };
   temperature?: number;
   max_tokens?: number;
   /** axios request timeout in milliseconds (default 15000) */

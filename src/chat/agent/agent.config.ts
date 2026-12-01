@@ -9,9 +9,11 @@ export type AgentConfig = {
   webTimeBudgetMs: number;
   enforceTimeBudget: boolean;
   modelTier: LlmModelType;
+  llmTimeoutMs: number;
 };
 
 export const DEFAULT_AGENT_MAX_ROUNDS = 3;
+export const DEFAULT_AGENT_LLM_TIMEOUT_MS = 30_000;
 export const DEFAULT_AGENT_TIME_BUDGET_MS = 20_000;
 export const DEFAULT_AGENT_WEB_TIME_BUDGET_MS = 35_000;
 
@@ -26,6 +28,10 @@ export function readAgentConfig(configService: ConfigService): AgentConfig {
   const tier = configService.get<string>('AGENT_MODEL_TIER');
   return {
     enabled: enabled === true || String(enabled).toLowerCase() === 'true',
+    llmTimeoutMs: positiveInt(
+      configService.get('AGENT_LLM_TIMEOUT_MS'),
+      DEFAULT_AGENT_LLM_TIMEOUT_MS,
+    ),
     maxRounds: positiveInt(
       configService.get('AGENT_MAX_ROUNDS'),
       DEFAULT_AGENT_MAX_ROUNDS,

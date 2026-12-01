@@ -108,6 +108,9 @@ export class GenerationWorker
       total_tokens: 0,
     };
     let abortCode = 'PROVIDER_ERROR';
+    let finalStatus: string = 'unconfirmed';
+    let failureCode: string | undefined;
+    const diagnostics: TurnDiagnostics = { version: 1 };
     const timeout = setTimeout(
       () => {
         abortCode = 'GENERATION_TIMEOUT';
@@ -235,11 +238,11 @@ export class GenerationWorker
           usage,
         };
       } else {
-        const diagnostics: TurnDiagnostics = { version: 1 };
         const generated = await this.orchestration.processUserQuestionStream(
           row.sessionId,
           work.question,
           {
+            generationId: row.id,
             persistUserMessage: false,
             historyBefore: new Date(work.historyBefore),
             conversationId: work.conversationId,
@@ -318,6 +321,7 @@ export class GenerationWorker
         },
         usage.total_tokens,
       );
+      finalStatus = completed?.status ?? 'unconfirmed';
       if (completed?.status === 'completed' && unanswered) {
         await this.unanswered
           .record({
@@ -339,12 +343,14 @@ export class GenerationWorker
             ? '서버에서 답변 생성이 중단되었습니다.'
             : '답변 생성 중 오류가 발생했습니다.';
       try {
-        await this.repository.fail(
+        const failed = await this.repository.fail(
           row.id,
           this.owner,
           { code: abortCode, message },
           usage.total_tokens,
         );
+        finalStatus = failed?.status ?? 'unconfirmed';
+        failureCode = failed?.error?.code ?? abortCode;
       } catch {
         this.logger.error(
           `Could not finalize generation ${row.id}; lease recovery will finalize it`,
@@ -360,6 +366,12 @@ export class GenerationWorker
         JSON.stringify({
           event: 'generation-timing',
           generationId: row.id,
+          status: finalStatus,
+          failureCode,
+          scopeMs: diagnostics.scopeMs,
+          researchMs: diagnostics.researchMs,
+          researchRounds: diagnostics.rounds,
+          researchStop: diagnostics.stopReason,
           modelFirstTokenMs: firstTokenMs,
           firstSafeContentMs: firstContentMs,
           filter: filterMetrics,

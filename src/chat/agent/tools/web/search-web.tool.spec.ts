@@ -10,11 +10,11 @@ const context = (): AgentToolContext => ({
   state: new Map(),
 });
 
-function setup(findings: WebFinding[] | Error) {
+function setup(findings: WebFinding[] | Error, limitations: string[] = []) {
   const webSearch = {
     search: jest.fn(async () => {
       if (findings instanceof Error) throw findings;
-      return { findings, queries: [] };
+      return { findings, queries: [], limitations };
     }),
   };
   return { tool: new SearchWebTool(webSearch as never), webSearch };
@@ -34,6 +34,17 @@ const blog = {
 };
 
 describe('SearchWebTool', () => {
+  it('preserves search uncertainty for both research and final answer without citing it', async () => {
+    const { tool } = setup(
+      [{ text: '기존 수영장은 월 4만원이다.', sources: [official] }],
+      ['질문의 달빛 수영장은 확인하지 못했습니다.'],
+    );
+    const result = await tool.execute({ query: '달빛 수영장' }, context());
+    expect(result.content).toContain('달빛 수영장은 확인하지 못했습니다');
+    expect(result.documents?.[0].content).toContain('답변 근거가 아님');
+    expect(result.resultCount).toBe(1);
+    expect(result.sources).toHaveLength(1);
+  });
   it('returns grounded sentences as a web document with sources, official first', async () => {
     const { tool } = setup([
       { text: '외박 신청은 전날까지 한다.', sources: [blog] },

@@ -4,13 +4,15 @@ import { LetsurLlmService } from './letsur-llm.service';
 import { parseGoogleSearchGrounding } from './base-openai-compatible.llm';
 import type { LlmRequest, LlmTool } from '../types/llm.types';
 
-function createService() {
-  const post = jest.fn((_url: string, _body: LlmRequest) =>
-    of({ data: { id: 'r', model: 'm', choices: [] } }),
+function createService(overrides: Record<string, string> = {}) {
+  const post = jest.fn(
+    (_url: string, _body: LlmRequest, _options?: { signal?: AbortSignal }) =>
+      of({ data: { id: 'r', model: 'm', choices: [] } }),
   );
   const config: Record<string, string> = {
     LETSUR_AI_GATEWAY_API_KEY: 'test-key',
     LETSUR_AI_GATEWAY_BASE_URL: 'https://gw.example.com/v1',
+    ...overrides,
   };
   const configService = {
     get: jest.fn((key: string) => config[key]),
@@ -33,6 +35,36 @@ const TOOL: LlmTool = {
 };
 
 describe('BaseOpenAiCompatibleLlm.callLLM', () => {
+  it.each(['gpt-6.1-sol', 'openai/gpt-6.1-sol'])(
+    'sets low for %s in normal and streamed calls',
+    async (model) => {
+      const { service, post } = createService();
+      await service.callLLM([], model);
+      await service.generateFinalResponseStream([], [], model);
+      for (const [, body] of post.mock.calls)
+        expect(body.reasoning_effort).toBe('low');
+    },
+  );
+  it.each(['low', 'medium', 'high', 'provider-default'])(
+    'supports effort rollback: %s',
+    async (effort) => {
+      const { service, post } = createService({
+        CHAT_REASONING_EFFORT: effort,
+      });
+      await service.generateFinalResponseStream([], [], 'openai/gpt-6.1-sol');
+      expect(post.mock.calls[0][1].reasoning_effort).toBe(
+        effort === 'provider-default' ? undefined : effort,
+      );
+    },
+  );
+  it.each(['gpt-6-luna', 'gpt-5.4', 'gpt-4o', 'gemini-3.8-flash'])(
+    'preserves other model defaults: %s',
+    async (model) => {
+      const { service, post } = createService({ CHAT_REASONING_EFFORT: 'low' });
+      await service.callLLM([], model);
+      expect(post.mock.calls[0][1]).not.toHaveProperty('reasoning_effort');
+    },
+  );
   it('sends images unchanged and uses reasoning-model completion parameters', async () => {
     const { service, post } = createService();
     const messages = [
@@ -127,6 +159,39 @@ describe('BaseOpenAiCompatibleLlm.callLLM', () => {
 });
 
 describe('BaseOpenAiCompatibleLlm.searchWithGoogle', () => {
+  it('requests bounded Responses web search with citations, domain filters and cancellation', async () => {
+    const { service, post } = createService();
+    const controller = new AbortController();
+    await service.searchWithWeb(
+      [{ role: 'user', content: '시설 요금' }],
+      'gpt-5.4-mini',
+      {
+        timeoutMs: 12000,
+        signal: controller.signal,
+        allowedDomains: ['gist.ac.kr'],
+      },
+    );
+    expect(post).toHaveBeenCalledWith(
+      'https://gw.example.com/v1/responses',
+      expect.objectContaining({
+        store: false,
+        tool_choice: 'required',
+        max_tool_calls: 3,
+        tools: [
+          { type: 'web_search', filters: { allowed_domains: ['gist.ac.kr'] } },
+        ],
+      }),
+      expect.objectContaining({ timeout: 12000, signal: controller.signal }),
+    );
+  });
+  it('forwards cancellation so abandoned web searches do not wait for the full timeout', async () => {
+    const { service, post } = createService();
+    const controller = new AbortController();
+    await service.searchWithGoogle([], 'gemini-3.8-flash', {
+      signal: controller.signal,
+    });
+    expect(post.mock.calls[0][2]?.signal).toBe(controller.signal);
+  });
   it('turns on Google Search grounding and returns parsed grounding', async () => {
     const post = jest.fn((_url: string, _body: unknown) =>
       of({

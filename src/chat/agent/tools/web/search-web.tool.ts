@@ -30,7 +30,7 @@ export class SearchWebTool implements AgentTool {
     function: {
       name: SEARCH_WEB_TOOL_NAME,
       description:
-        '구글로 웹을 검색한다. 내부 문서와 Ziggle 공지로 답을 찾지 못했을 때만 쓴다. 근거 출처가 있는 문장만 돌려준다.',
+        '웹을 검색한다. 내부 문서와 Ziggle 공지로 답을 찾지 못했을 때만 쓴다. 근거 출처가 있는 문장만 돌려준다.',
       parameters: {
         type: 'object',
         properties: {
@@ -82,7 +82,7 @@ export class SearchWebTool implements AgentTool {
           '이 질문의 웹 검색에서 근거를 찾지 못했습니다. 반복하지 말고 확보한 자료로 조사를 종료하세요.',
         resultCount: 0,
       };
-    const { findings } = await this.webSearch.search(
+    const { findings, limitations = [] } = await this.webSearch.search(
       query,
       context.usage,
       context.signal,
@@ -100,14 +100,17 @@ export class SearchWebTool implements AgentTool {
     const documentLines = findings.map((finding) =>
       formatFinding(finding, true),
     );
+    const uncertainty = limitations.length
+      ? `\n검색 단계의 미확인 사항(답변 근거가 아님; 다른 대상의 사실로 대신 답하지 마세요):\n${limitations.map(maskPersonalInfo).join('\n')}`
+      : '';
     return {
-      content: `[path=web-search/${normalizeForMatch(query)}] 웹 검색 결과(근거 출처가 있는 문장만, 공식 출처가 아니면 신뢰도가 낮음):\n${agentLines.join('\n')}`,
+      content: `[path=web-search/${normalizeForMatch(query)}] 웹 검색 결과(근거 출처가 있는 문장만, 공식 출처가 아니면 신뢰도가 낮음):\n${agentLines.join('\n')}${uncertainty}`,
       resultCount: findings.length,
       documents: [
         {
           path: `web-search/${normalizeForMatch(query)}`,
           sourceUrls: toSources(findings).map((s) => s.url),
-          content: `${WEB_MARKER} '${query}' 검색 결과\n${documentLines.join('\n')}`,
+          content: `${WEB_MARKER} '${query}' 검색 결과\n${documentLines.join('\n')}${uncertainty}`,
         },
       ],
       sources: toSources(findings),

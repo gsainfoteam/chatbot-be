@@ -178,8 +178,6 @@ export class AgentLoopService {
       );
     }
 
-    const toolDefinitions = [...tools.values()].map((tool) => tool.definition);
-    toolDefinitions.push(finishResearchTool);
     const model = this.llmClient.getModel(this.config.modelTier);
     let rounds = 0;
     let stopReason: AgentStopReason = 'max-rounds';
@@ -197,7 +195,20 @@ export class AgentLoopService {
       try {
         const response = await this.llmClient.callLLM(messages, model, {
           modelType: this.config.modelTier,
-          tools: toolDefinitions,
+          // Do not invite calls the server would reject anyway. Limits and
+          // evidence validation are unchanged; only executable tools are shown.
+          tools: [
+            ...[...tools]
+              .filter(
+                ([name, tool]) =>
+                  (callCounts.get(name) ?? 0) < (tool.maxCalls ?? 12) &&
+                  !(
+                    name === SEARCH_WEB_TOOL_NAME && state.get('web.exhausted')
+                  ),
+              )
+              .map(([, tool]) => tool.definition),
+            finishResearchTool,
+          ],
           tool_choice: 'auto',
           parallel_tool_calls: true,
           temperature: 0,
@@ -239,8 +250,17 @@ export class AgentLoopService {
             toolCalls[0].function.arguments,
             collected.paths(),
           ) ?? undefined;
+        const untriedWeb =
+          assessment?.outcome !== 'complete' &&
+          tools.has(SEARCH_WEB_TOOL_NAME) &&
+          !(state.get('agent.completedTools') as Set<string>).has(
+            SEARCH_WEB_TOOL_NAME,
+          ) &&
+          (callCounts.get(SEARCH_WEB_TOOL_NAME) ?? 0) <
+            (tools.get(SEARCH_WEB_TOOL_NAME)!.maxCalls ?? 12);
         if (
           assessment &&
+          !untriedWeb &&
           [...pendingCandidates].every((path) =>
             assessment?.skippedCandidates?.some((c) => c.path === path),
           )
@@ -254,7 +274,7 @@ export class AgentLoopService {
           role: 'tool',
           tool_call_id: toolCalls[0].id,
           name: FINISH_RESEARCH,
-          content: `종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다: ${[...pendingCandidates].join(', ')}. 실제 자료 경로와 미해결 질문을 명시하거나 추가 조사하세요.`,
+          content: `${untriedWeb ? '미해결 질문이 있고 search_web을 아직 시도하지 않았습니다. 내부 문서와 활성화된 공지를 확인한 뒤 웹에서 남은 항목을 확인하세요.\n' : ''}종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다.\n사용 가능한 evidencePaths: ${JSON.stringify([...collected.paths()])}\n아직 읽지 않은 candidate: ${JSON.stringify([...pendingCandidates])}\n위 경로를 정확히 사용하세요. 관련 후보는 추가 조사하고, 제외할 후보는 정확한 candidate 경로와 이유를 skippedCandidates에 넣으세요. 확인하지 못한 항목은 unresolvedQuestions에 남기세요. 확보하지 않은 /summary 경로는 근거가 아닙니다.`,
         });
         continue;
       }
@@ -290,7 +310,8 @@ export class AgentLoopService {
           collected.add(result.documents ?? [], result.usedResources ?? []);
           collected.addSources(result.sources ?? []);
           for (const candidate of result.candidates ?? [])
-            pendingCandidates.add(candidate);
+            if (!collected.paths().has(candidate))
+              pendingCandidates.add(candidate);
           for (const candidate of result.resolvedCandidates ?? [])
             pendingCandidates.delete(candidate);
         }

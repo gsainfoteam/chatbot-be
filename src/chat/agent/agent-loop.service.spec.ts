@@ -456,6 +456,71 @@ describe('AgentLoopService', () => {
         }
       ).tools.map((tool) => tool.function.name);
 
+    it('stops offering notice reads after their four-call limit', async () => {
+      const ids = [301, 302, 303, 304];
+      const { run, callLLM, ziggle } = setup(
+        [
+          response([noticeCall('search', ['장학생'])]),
+          response(ids.map((id) => readNoticeCall(`read-${id}`, id))),
+          response(undefined, 'DONE'),
+        ],
+        {
+          notices: ids.map((id) => ({
+            id,
+            title: '장학생 선발',
+            summary: null,
+          })),
+          noticeBodies: Object.fromEntries(
+            ids.map((id) => [id, '<p>신청 요건</p>']),
+          ),
+        },
+      );
+
+      await run({ enabledTools: ['search_notices', 'get_notice'] });
+
+      expect(ziggle.getNoticeBody).toHaveBeenCalledTimes(4);
+      const offered = (
+        callLLM.mock.calls[2][2] as {
+          tools: Array<{ function: { name: string } }>;
+        }
+      ).tools.map((tool) => tool.function.name);
+      expect(offered).not.toContain('get_notice');
+      expect(offered).toContain('finish_research');
+      expect(toolNames(callLLM)).toContain('get_notice');
+    });
+
+    it('stops offering web search after it returns no grounded findings', async () => {
+      const { run, callLLM, webSearch } = setup([
+        response([toolCall('docs', '도서관')]),
+        response([
+          {
+            id: 'web',
+            type: 'function',
+            function: {
+              name: 'search_web',
+              arguments: JSON.stringify({
+                query: 'GIST 도서관',
+                reason: '웹 확인',
+              }),
+            },
+          },
+        ]),
+        response(undefined, 'DONE'),
+      ]);
+
+      await run({ enabledTools: ['search_documents', 'search_web'] });
+
+      expect(webSearch.search).toHaveBeenCalledTimes(1);
+      const offered = (
+        callLLM.mock.calls[2][2] as {
+          tools: Array<{ function: { name: string } }>;
+        }
+      ).tools.map((tool) => tool.function.name);
+      expect(offered).not.toContain('search_web');
+      expect(offered).toContain('finish_research');
+      expect(toolNames(callLLM)).toContain('search_web');
+    });
+
     it('offers only the document search unless more tools are enabled', async () => {
       const { run, callLLM } = setup([]);
 
@@ -725,6 +790,123 @@ it('finishes only with a structured assessment referencing collected evidence', 
   const result = await run();
   expect(result.stopReason).toBe('exhausted');
   expect(result.assessment?.unresolvedQuestions).toEqual(['마감일']);
+});
+
+it.each(['partial', 'complete'] as const)(
+  'requires an available untried web search only for %s evidence',
+  async (outcome) => {
+    const finish = (id: string): LlmToolCall => ({
+      id,
+      type: 'function',
+      function: {
+        name: 'finish_research',
+        arguments: JSON.stringify({
+          outcome,
+          evidencePaths: ['문서/규정'],
+          unresolvedQuestions: outcome === 'partial' ? ['이용료'] : [],
+          reason: '확인한 자료',
+        }),
+      },
+    });
+    const { run, webSearch, callLLM } = setup(
+      [
+        response([toolCall('docs', '규정')]),
+        response([finish('first')]),
+        response([
+          {
+            id: 'web',
+            type: 'function',
+            function: {
+              name: 'search_web',
+              arguments: JSON.stringify({
+                query: 'GIST 이용료',
+                reason: '미확인 요금 확인',
+              }),
+            },
+          },
+        ]),
+        response([finish('last')]),
+      ],
+      { config: { AGENT_MAX_ROUNDS: 4 } },
+    );
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(webSearch.search).toHaveBeenCalledTimes(
+      outcome === 'partial' ? 1 : 0,
+    );
+    expect(callLLM).toHaveBeenCalledTimes(outcome === 'partial' ? 4 : 2);
+    expect(result.assessment?.outcome).toBe(outcome);
+  },
+);
+
+it('does not reopen a notice candidate already read when another search returns it', async () => {
+  const { run } = setup(
+    [
+      response([noticeCall('first', ['장학'])]),
+      response([readNoticeCall('read', 42)]),
+      response([noticeCall('second', ['선발'])]),
+      response([
+        {
+          id: 'finish',
+          type: 'function',
+          function: {
+            name: 'finish_research',
+            arguments: JSON.stringify({
+              outcome: 'complete',
+              evidencePaths: ['ziggle-notice/42'],
+              unresolvedQuestions: [],
+              reason: '원문에서 기간과 자격을 확인함',
+            }),
+          },
+        },
+      ]),
+    ],
+    {
+      config: { AGENT_MAX_ROUNDS: 6 },
+      notices: [{ id: 42, title: '장학 선발', summary: null }],
+      noticeBodies: { 42: '신청 기간과 지원 자격' },
+    },
+  );
+  const result = await run({ enabledTools: ['search_notices', 'get_notice'] });
+  expect(result.stopReason).toBe('ready');
+  expect(result.rounds).toBe(4);
+});
+
+it('rejects nonexistent summary evidence and gives exact valid paths for correction', async () => {
+  const finish = (path: string): LlmToolCall => ({
+    id: 'finish-' + path,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome: 'complete',
+        evidencePaths: [path],
+        unresolvedQuestions: [],
+        reason: '원문 확인',
+      }),
+    },
+  });
+  const { run, callLLM } = setup(
+    [
+      response([noticeCall('search', ['장학'])]),
+      response([readNoticeCall('read', 42)]),
+      response([finish('ziggle-notice/42/summary')]),
+      response([finish('ziggle-notice/42')]),
+    ],
+    {
+      config: { AGENT_MAX_ROUNDS: 6 },
+      notices: [{ id: 42, title: '장학', summary: null }],
+      noticeBodies: { 42: '기간과 자격' },
+    },
+  );
+  const result = await run({ enabledTools: ['search_notices', 'get_notice'] });
+  expect(result.rounds).toBe(4);
+  expect(result.stopReason).toBe('ready');
+  const history = callLLM.mock.calls[3][0] as LlmMessage[];
+  expect(history.find((m) => m.name === 'finish_research')?.content).toContain(
+    '사용 가능한 evidencePaths: ["ziggle-notice/42"]',
+  );
 });
 
 it('continues from a weak seed through a summaryless notice to its body', async () => {

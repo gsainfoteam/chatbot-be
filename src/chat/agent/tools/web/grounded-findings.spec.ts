@@ -1,6 +1,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import {
   extractFindings,
+  extractSearchLimitations,
   matchesDomain,
   resolveGroundingUrl,
 } from './grounded-findings';
@@ -8,6 +9,14 @@ import type { GoogleSearchGrounding } from '../../../types/llm.types';
 
 const REDIRECT = (id: string) =>
   `https://vertexaisearch.cloud.google.com/grounding-api-redirect/${id}`;
+
+it('keeps an unverified named facility separate from related grounded facts', () => {
+  expect(
+    extractSearchLimitations(
+      '달빛 수영장은 확인하지 못했습니다. [참고](https://gist.ac.kr/a)\n\n기존 수영장은 월 4만원이다.',
+    ),
+  ).toEqual(['달빛 수영장은 확인하지 못했습니다.']);
+});
 
 describe('matchesDomain', () => {
   it('matches the domain itself, www, and subdomains', () => {

@@ -39,6 +39,15 @@ function setup() {
 }
 
 describe('Letsur to OpenRouter fallback', () => {
+  it('does not replay a failed Responses search on a different provider', async () => {
+    const { client, post } = setup();
+    post.mockReturnValue(throwError(() => providerError(503)));
+    await expect(
+      client.searchWithWeb([{ role: 'user', content: '시설' }], 'gpt-5.4-mini'),
+    ).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toBe('https://letsur.example/v1/responses');
+  });
   it('keeps successful Letsur requests on Letsur', async () => {
     const { client, post } = setup();
     expect(await client.callLLM(messages)).toBe(response);

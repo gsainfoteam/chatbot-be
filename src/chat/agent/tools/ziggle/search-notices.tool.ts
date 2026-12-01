@@ -133,20 +133,31 @@ export class SearchNoticesTool implements AgentTool {
       });
     }
 
+    const evidencePaths = new Set(documents.map((doc) => doc.path));
+    const candidates = merged
+      .filter(
+        (notice) =>
+          !evidencePaths.has(noticeDocumentPath(notice.id, 'summary')),
+      )
+      .map((notice) => noticeDocumentPath(notice.id, 'body'));
     const lines = merged.map((notice) => {
       const summary = notice.summary
         ? maskPersonalInfo(notice.summary).slice(0, MAX_SUMMARY_CHARS_FOR_AGENT)
         : '(요약 없음. 필요하면 get_notice로 본문을 확인)';
-      return `- [id=${notice.id}] [path=${noticeDocumentPath(notice.id, 'summary')}] ${notice.title}\n  요약: ${summary}`;
+      const summaryPath = noticeDocumentPath(notice.id, 'summary');
+      // Only advertise paths actually registered as evidence. A missing or
+      // capped summary is a candidate to read, not a nonexistent /summary path.
+      const reference = evidencePaths.has(summaryPath)
+        ? `[path=${summaryPath}]`
+        : `[candidate=${noticeDocumentPath(notice.id, 'body')}]`;
+      return `- [id=${notice.id}] ${reference} ${notice.title}\n  요약: ${summary}`;
     });
     return {
       content: `최신순 공지 ${merged.length}개:\n${lines.join('\n')}`,
       resultCount: merged.length,
       documents,
       sources,
-      candidates: merged
-        .filter((n) => !n.summary)
-        .map((n) => `ziggle-notice/${n.id}`),
+      candidates,
     };
   }
 

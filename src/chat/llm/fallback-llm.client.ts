@@ -50,6 +50,11 @@ export class FallbackLlmClient implements LlmClient {
     return this.primary.searchWithGoogle(...args);
   }
 
+  searchWithWeb(...args: Parameters<LlmClient['searchWithWeb']>) {
+    // Search capabilities differ across routes. Do not replay on a text-only fallback.
+    return this.primary.searchWithWeb(...args);
+  }
+
   private async withFallback<T>(
     primary: () => Promise<T>,
     fallback: (model: string) => Promise<T>,

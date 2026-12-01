@@ -3,6 +3,31 @@ import { describe, expect, it } from '@jest/globals';
 import { validate } from './env.validation';
 import { readAgentConfig } from '../chat/agent/agent.config';
 
+describe('chat reasoning effort', () => {
+  it.each(['low', 'medium', 'high', 'provider-default'])(
+    'accepts %s',
+    (effort) => {
+      expect(
+        validate(
+          baseEnv({
+            LLM_PROVIDER: 'openrouter',
+            OPEN_ROUTER_API_KEY: 'test-key',
+            CHAT_REASONING_EFFORT: effort,
+          }),
+        ).CHAT_REASONING_EFFORT,
+      ).toBe(effort);
+    },
+  );
+  it.each(['none', 'minimal', 'typo', ''])(
+    'rejects unsupported effort %s',
+    (effort) => {
+      expect(() =>
+        validate(baseEnv({ CHAT_REASONING_EFFORT: effort })),
+      ).toThrow('CHAT_REASONING_EFFORT');
+    },
+  );
+});
+
 function baseEnv(overrides: Record<string, unknown> = {}) {
   return {
     DB_HOST: 'localhost',
@@ -258,18 +283,21 @@ describe('web search configuration', () => {
       baseEnv({
         ...credentials,
         WEB_SEARCH_ENABLED: 'true',
+        WEB_SEARCH_BACKEND: 'responses',
         WEB_SEARCH_TIMEOUT_MS: '12000',
         AGENT_WEB_TIME_BUDGET_MS: '40000',
         WEB_SEARCH_ALLOWED_DOMAINS: 'gist.ac.kr',
       }),
     );
     expect(result.WEB_SEARCH_ENABLED).toBe(true);
+    expect(result.WEB_SEARCH_BACKEND).toBe('responses');
     expect(result.WEB_SEARCH_TIMEOUT_MS).toBe(12000);
     expect(result.AGENT_WEB_TIME_BUDGET_MS).toBe(40000);
   });
 
   it.each([
     { WEB_SEARCH_ENABLED: 'yes' },
+    { WEB_SEARCH_BACKEND: 'unsupported' },
     { WEB_SEARCH_TIMEOUT_MS: 500 },
     { AGENT_WEB_TIME_BUDGET_MS: 200000 },
   ])('rejects invalid web search settings %j', (settings) => {

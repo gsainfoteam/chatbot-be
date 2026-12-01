@@ -135,3 +135,17 @@ describe('SearchWebTool', () => {
     ).toBe('웹에서 근거 있는 내용을 찾지 못했어요');
   });
 });
+
+it('keeps specific uncertainty when no findings exist without creating evidence', async () => {
+  const { tool, webSearch } = setup([], ['달빛 수영장은 확인하지 못했습니다.']);
+  const ctx = context();
+  const result = await tool.execute({ query: '달빛 수영장' }, ctx);
+  expect(result.content).toContain('달빛 수영장은 확인하지 못했습니다.');
+  expect(result.content).toContain('답변 근거가 아님');
+  expect(result.resultCount).toBe(0);
+  expect(result.documents).toBeUndefined();
+  expect(result.sources).toBeUndefined();
+  expect(ctx.state.get('web.exhausted')).toBe(true);
+  await tool.execute({ query: '달빛 수영장' }, ctx);
+  expect(webSearch.search).toHaveBeenCalledTimes(1);
+});

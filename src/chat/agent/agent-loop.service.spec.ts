@@ -959,3 +959,62 @@ it('continues from a weak seed through a summaryless notice to its body', async 
     true,
   );
 });
+
+describe('validated assessment survives extra research', () => {
+  const finish = (path = '문서/규정'): LlmToolCall => ({
+    id: 'finish-' + path,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome: 'partial',
+        evidencePaths: [path],
+        unresolvedQuestions: ['이용료'],
+        reason: '요금 미확인',
+      }),
+    },
+  });
+  it.each(['max-rounds', 'llm-error', 'invalid-reassessment'])(
+    'keeps selected evidence and unknowns on %s',
+    async (ending) => {
+      const responses = [
+        response([toolCall('docs', '규정')]),
+        response([finish()]),
+      ];
+      const { run } = setup(
+        [
+          ...responses,
+          ...(ending === 'llm-error'
+            ? [new Error('timeout')]
+            : ending === 'invalid-reassessment'
+              ? [response([finish('missing')])]
+              : []),
+        ],
+        { config: { AGENT_MAX_ROUNDS: ending === 'max-rounds' ? 2 : 3 } },
+      );
+      const result = await run({
+        enabledTools: ['search_documents', 'search_web'],
+      });
+      expect(result.stopReason).toBe(
+        ending === 'llm-error' ? 'llm-error' : 'max-rounds',
+      );
+      expect(result.assessment).toMatchObject({
+        outcome: 'partial',
+        evidencePaths: ['문서/규정'],
+        unresolvedQuestions: ['이용료'],
+      });
+    },
+  );
+  it('does not retain an invalid assessment without a previous valid one', async () => {
+    const { run } = setup(
+      [response([toolCall('docs', '규정')]), response([finish('missing')])],
+      {
+        config: { AGENT_MAX_ROUNDS: 2 },
+      },
+    );
+    expect(
+      (await run({ enabledTools: ['search_documents', 'search_web'] }))
+        .assessment,
+    ).toBeUndefined();
+  });
+});

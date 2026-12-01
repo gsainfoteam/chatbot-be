@@ -284,13 +284,13 @@ export class AgentLoopService {
         toolCalls.length === 1 &&
         toolCalls[0].function.name === FINISH_RESEARCH
       ) {
-        assessment =
+        const proposedAssessment =
           readResearchAssessment(
             toolCalls[0].function.arguments,
             collected.paths(),
           ) ?? undefined;
         const untriedWeb =
-          assessment?.outcome !== 'complete' &&
+          proposedAssessment?.outcome !== 'complete' &&
           tools.has(SEARCH_WEB_TOOL_NAME) &&
           !(state.get('agent.completedTools') as Set<string>).has(
             SEARCH_WEB_TOOL_NAME,
@@ -298,17 +298,20 @@ export class AgentLoopService {
           (callCounts.get(SEARCH_WEB_TOOL_NAME) ?? 0) <
             (tools.get(SEARCH_WEB_TOOL_NAME)!.maxCalls ?? 12);
         if (
-          assessment &&
-          !untriedWeb &&
+          proposedAssessment &&
           [...pendingCandidates].every((path) =>
-            assessment?.skippedCandidates?.some((c) => c.path === path),
+            proposedAssessment.skippedCandidates?.some((c) => c.path === path),
           )
         ) {
-          stopReason =
-            assessment.outcome === 'complete' ? 'ready' : 'exhausted';
-          break;
+          // Keep the last validated evidence selection and uncertainty even if
+          // further research hits a round/time limit or a provider failure.
+          assessment = proposedAssessment;
+          if (!untriedWeb) {
+            stopReason =
+              assessment.outcome === 'complete' ? 'ready' : 'exhausted';
+            break;
+          }
         }
-        assessment = undefined;
         messages.push({
           role: 'tool',
           tool_call_id: toolCalls[0].id,

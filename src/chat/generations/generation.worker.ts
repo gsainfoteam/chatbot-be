@@ -322,6 +322,7 @@ export class GenerationWorker
         usage.total_tokens,
       );
       finalStatus = completed?.status ?? 'unconfirmed';
+      failureCode = completed?.error?.code;
       if (completed?.status === 'completed' && unanswered) {
         await this.unanswered
           .record({

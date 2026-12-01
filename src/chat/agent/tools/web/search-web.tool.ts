@@ -87,11 +87,15 @@ export class SearchWebTool implements AgentTool {
       context.usage,
       context.signal,
     );
+    const uncertainty = limitations.length
+      ? `\n검색 단계의 미확인 사항(답변 근거가 아님; 다른 대상의 사실로 대신 답하지 마세요):\n${limitations.map(maskPersonalInfo).join('\n')}`
+      : '';
     if (findings.length === 0) {
       context.state.set('web.exhausted', true);
       return {
         content:
-          '웹 검색 결과에서 근거가 있는 관련 내용을 찾지 못했습니다. 웹 검색을 반복하지 말고 조사를 마치세요.',
+          '웹 검색 결과에서 근거가 있는 관련 내용을 찾지 못했습니다. 웹 검색을 반복하지 말고 조사를 마치세요.' +
+          uncertainty,
         resultCount: 0,
       };
     }
@@ -100,9 +104,6 @@ export class SearchWebTool implements AgentTool {
     const documentLines = findings.map((finding) =>
       formatFinding(finding, true),
     );
-    const uncertainty = limitations.length
-      ? `\n검색 단계의 미확인 사항(답변 근거가 아님; 다른 대상의 사실로 대신 답하지 마세요):\n${limitations.map(maskPersonalInfo).join('\n')}`
-      : '';
     return {
       content: `[path=web-search/${normalizeForMatch(query)}] 웹 검색 결과(근거 출처가 있는 문장만, 공식 출처가 아니면 신뢰도가 낮음):\n${agentLines.join('\n')}${uncertainty}`,
       resultCount: findings.length,

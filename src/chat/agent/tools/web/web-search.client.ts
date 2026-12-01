@@ -161,6 +161,7 @@ export class WebSearchClient {
       );
       return {
         findings: [],
+        ...(limitations.length ? { limitations } : {}),
         queries: [],
         diagnostics: {
           status: 'no-grounding',

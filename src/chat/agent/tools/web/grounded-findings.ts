@@ -40,7 +40,7 @@ export function extractSearchLimitations(content: string): string[] {
     .filter((paragraph) => ABSENCE_SENTENCE.test(paragraph))
     .map((paragraph) =>
       paragraph
-        .replace(/\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .trim()
         .slice(0, 600),
     )

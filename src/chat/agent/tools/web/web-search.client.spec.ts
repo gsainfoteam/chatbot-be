@@ -198,3 +198,23 @@ describe('WebSearchClient', () => {
     ]);
   });
 });
+
+it.each(['google', 'responses'])(
+  'preserves uncertainty without grounding on %s',
+  async (backend) => {
+    const { client } = create(
+      { WEB_SEARCH_BACKEND: backend },
+      {
+        content: '[달빛 수영장](https://gist.ac.kr/a)은 확인하지 못했습니다.',
+        grounding: null,
+      },
+    );
+    const result = await client.search('달빛 수영장', usage());
+    expect(result).toMatchObject({
+      findings: [],
+      queries: [],
+      limitations: ['달빛 수영장은 확인하지 못했습니다.'],
+      diagnostics: { status: 'no-grounding' },
+    });
+  },
+);

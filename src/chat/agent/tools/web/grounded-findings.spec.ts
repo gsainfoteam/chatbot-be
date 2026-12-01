@@ -15,7 +15,7 @@ it('keeps an unverified named facility separate from related grounded facts', ()
     extractSearchLimitations(
       '달빛 수영장은 확인하지 못했습니다. [참고](https://gist.ac.kr/a)\n\n기존 수영장은 월 4만원이다.',
     ),
-  ).toEqual(['달빛 수영장은 확인하지 못했습니다.']);
+  ).toEqual(['달빛 수영장은 확인하지 못했습니다. 참고']);
 });
 
 describe('matchesDomain', () => {
@@ -186,4 +186,12 @@ describe('extractFindings', () => {
       'LG도서관: 오전 9시부터 오후 9시까지 운영된다.',
     ]);
   });
+});
+
+it('preserves the unverified entity name when it is a link label', () => {
+  expect(
+    extractSearchLimitations(
+      '[달빛 수영장](https://gist.ac.kr/a)은 확인하지 못했습니다.',
+    ),
+  ).toEqual(['달빛 수영장은 확인하지 못했습니다.']);
 });

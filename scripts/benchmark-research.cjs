@@ -17,21 +17,24 @@ const { Logger } = require('@nestjs/common');
 const axios = require('axios');
 const env = { ...parseEnv(readFileSync('.env', 'utf8')), ...process.env };
 const { buildDatabaseSslOptions } = require('../src/db/ssl-options');
-const client = postgres({
-  host: env.DB_HOST,
-  port: Number(env.DB_PORT),
-  username: env.DB_USER,
-  password: env.DB_PASSWORD,
-  database: env.DB_NAME,
-  ssl: buildDatabaseSslOptions(env.DB_SSL === 'true'),
-  max: 2,
-  connect_timeout: 10,
-  connection: {
-    default_transaction_read_only: 'on',
-    statement_timeout: '15000',
-    application_name: 'chatbot-research-readonly-benchmark',
-  },
-});
+let client;
+function createReadOnlyClient() {
+  return postgres({
+    host: env.DB_HOST,
+    port: Number(env.DB_PORT),
+    username: env.DB_USER,
+    password: env.DB_PASSWORD,
+    database: env.DB_NAME,
+    ssl: buildDatabaseSslOptions(env.DB_SSL === 'true', env),
+    max: 2,
+    connect_timeout: 10,
+    connection: {
+      default_transaction_read_only: 'on',
+      statement_timeout: '15000',
+      application_name: 'chatbot-research-readonly-benchmark',
+    },
+  });
+}
 // Avoid logging application prompts, document content, endpoint URLs or credentials.
 if (env.BENCHMARK_TIMING_LOGS === 'true') {
   Logger.overrideLogger({
@@ -117,7 +120,7 @@ async function stats() {
     from recent group by 1,2`;
   emit({ event: 'historical-summary', rows });
 }
-function modelClient(config) {
+function providerHttp(provider) {
   const instance = axios.create();
   instance.interceptors.request.use((request) => {
     const body =
@@ -128,13 +131,17 @@ function modelClient(config) {
     const isWeb = body?.tools?.some(
       (tool) => tool.googleSearch || tool.type === 'web_search',
     );
+    const isResponses = new URL(request.url, request.baseURL || 'https://benchmark.invalid').pathname.endsWith('/responses');
     if (isWeb && env.BENCHMARK_WEB_TOOL_STYLE === 'web-search-options') {
+      if (isResponses)
+        throw Object.assign(new Error('BENCHMARK_WEB_TOOL_STYLE=web-search-options is not supported for Responses'), { code: 'BENCHMARK_UNSUPPORTED_WEB_TOOL_STYLE' });
       delete body.tools;
       body.web_search_options = { search_context_size: 'medium' };
       request.data = body;
     }
     if (isWeb && env.BENCHMARK_WEB_OFFICIAL_FIRST === 'true') {
-      body.messages = body.messages.map((message) =>
+      const field = isResponses ? 'input' : 'messages';
+      body[field] = body[field].map((message) =>
         message.role === 'system'
           ? {
               ...message,
@@ -147,7 +154,7 @@ function modelClient(config) {
       request.data = body;
     }
     if (isWeb && env.BENCHMARK_WEB_MAX_TOKENS) {
-      body.max_tokens = Number(env.BENCHMARK_WEB_MAX_TOKENS);
+      body[isResponses ? 'max_output_tokens' : 'max_tokens'] = Number(env.BENCHMARK_WEB_MAX_TOKENS);
       request.data = body;
     }
     if (
@@ -166,7 +173,7 @@ function modelClient(config) {
     }
     request.benchmark = {
       start: performance.now(),
-      provider: request.baseURL?.includes('openrouter') || request.url?.includes('openrouter') ? 'openrouter' : 'letsur',
+      provider,
       timeoutMs: request.timeout,
       model: body?.model,
       stream: body?.stream === true,
@@ -227,13 +234,23 @@ function modelClient(config) {
       return Promise.reject(error);
     },
   );
-  const http = new HttpService(instance);
-  const llm =
-    require('../src/chat/llm/llm-client.provider').llmClientProvider.useFactory(
-      config,
-      http,
-    );
-  return { http, llm };
+  return new HttpService(instance);
+}
+function modelClient(config) {
+  const { resolveLlmProviderName } = require('../src/chat/llm/llm-client.provider');
+  const { LetsurLlmService } = require('../src/chat/llm/letsur-llm.service');
+  const { OpenRouterLlmService } = require('../src/chat/llm/open-router-llm.service');
+  const { FallbackLlmClient } = require('../src/chat/llm/fallback-llm.client');
+  const openrouter = () => new OpenRouterLlmService(providerHttp('openrouter'), config);
+  const llm = resolveLlmProviderName(config.get('LLM_PROVIDER')) === 'openrouter'
+    ? openrouter()
+    : (() => {
+        const primary = new LetsurLlmService(providerHttp('letsur'), config);
+        return config.get('OPEN_ROUTER_API_KEY')?.trim()
+          ? new FallbackLlmClient(primary, openrouter())
+          : primary;
+      })();
+  return { http: providerHttp('embedding'), llm };
 }
 async function webOnly() {
   const config = new ConfigService(env);
@@ -273,6 +290,17 @@ async function models() {
     event: 'available-search-models',
     models: value.data?.map((m) => m.id).filter((id) => /^gemini/.test(id)),
   });
+}
+function benchmarkWidgetKeyId() {
+  // Explicit widget selection does not bypass either tool allow-list.
+  const ids = (
+    env.ZIGGLE_NOTICE_WIDGET_KEY_IDS ||
+    env.WEB_SEARCH_WIDGET_KEY_IDS ||
+    ''
+  )
+    .split(',')
+    .map((s) => s.trim());
+  return env.BENCHMARK_WIDGET_KEY_ID?.trim() || ids.find((s) => s && s !== '*');
 }
 async function live() {
   const config = new ConfigService(env);
@@ -405,15 +433,7 @@ async function live() {
   const question =
     process.argv.slice(3).join(' ') ||
     'GIST 도서관에서 학부생은 책을 몇 권 며칠 빌릴 수 있어?';
-  // Use only a configured tool allow-list ID; this is not an authentication session.
-  const ids = (
-    env.ZIGGLE_NOTICE_WIDGET_KEY_IDS ||
-    env.WEB_SEARCH_WIDGET_KEY_IDS ||
-    ''
-  )
-    .split(',')
-    .map((s) => s.trim());
-  const widgetKeyId = ids.find((s) => s && s !== '*');
+  const widgetKeyId = benchmarkWidgetKeyId();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 180000);
   started = performance.now();
@@ -476,20 +496,27 @@ async function live() {
     controller.abort();
   }
 }
-(async () => {
+async function main() {
   try {
-    const check = await client`show transaction_read_only`;
-    if (check[0].transaction_read_only !== 'on')
-      throw new Error('Database is not read-only');
-    if (process.argv[2] === 'stats') await stats();
-    else if (process.argv[2] === 'live') await live();
-    else if (process.argv[2] === 'web') await webOnly();
-    else if (process.argv[2] === 'models') await models();
-    else throw new Error('Expected stats, live, web or models');
+    const command = process.argv[2];
+    if (!['stats', 'live', 'web', 'models'].includes(command))
+      throw new Error('Expected stats, live, web or models');
+    if (command === 'stats' || command === 'live') {
+      client = createReadOnlyClient();
+      const check = await client`show transaction_read_only`;
+      if (check[0].transaction_read_only !== 'on')
+        throw new Error('Database is not read-only');
+    }
+    if (command === 'stats') await stats();
+    else if (command === 'live') await live();
+    else if (command === 'web') await webOnly();
+    else await models();
   } catch (error) {
     emit({ event: 'error', name: error.name, code: error.code });
     process.exitCode = 1;
   } finally {
-    await client.end({ timeout: 2 });
+    await client?.end({ timeout: 2 });
   }
-})();
+}
+if (require.main === module) void main();
+module.exports = { main, providerHttp, modelClient, createReadOnlyClient, benchmarkWidgetKeyId };

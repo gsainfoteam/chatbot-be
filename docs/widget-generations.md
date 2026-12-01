@@ -55,6 +55,7 @@
 - `conversationId`도 멱등 입력에 포함한다. 같은 `clientRequestId`에 다른 대화 ID를 보내면 409다. 기존 ID 없는 요청의 fingerprint는 바뀌지 않아 진행 중 요청도 복구할 수 있다.
 - 재생성은 **원본 요청의** `conversationId`를 전달한다. 다른 대화 ID나 ID 생략으로 원본 대화를 변경하면 400이며 재생성 사용권을 소비하지 않는다. 이전 ID 없는 답변의 재생성은 ID 없이 요청한다.
 - 대화 ID는 사용자·답변 메시지의 `metadata.conversationId`와 작업 입력 JSON에 저장한다. 별도의 DB 마이그레이션은 필요 없다. 공개 스냅샷은 기존 계약을 유지한다.
+- 기존 스트리밍 재생성 API는 대화 ID가 있는 답변을 거부하며 재생성 사용권을 소비하지 않는다. 명시적 대화의 재생성은 생성 작업 API를 사용한다.
 - 배포는 **모든 BE API/worker 교체 완료 후 FE** 순서다. 구 BE는 새 필드를 거부하며, 구 worker는 새 대화 범위를 해석하지 못한다.
 - 이전 서버 기록은 어느 로컬 대화창에 속했는지 판단할 수 없어 자동 재분류하지 않는다. FE의 기존 기록 열람은 유지되지만, 업그레이드 후 첫 새 질문부터 새 context 범위를 사용한다. 이미 접수한 요청의 payload를 바꾸지 않는다. 인증 세션 갱신 시 context가 새로 시작하는 기존 동작도 유지한다.
 
@@ -221,7 +222,7 @@ GENERATION_TEST_DATABASE_URL=... GENERATION_BROWSER_HARNESS=1 \
 
 사용자 승인 후 실제 서비스 구성으로 문서 검색, Ziggle 공지 조회, Letsur AI Gateway와 기존 fallback 경로를 측정했다. 기존 사용자 대화는 사용하지 않았고 DB 연결은 `default_transaction_read_only=on`을 검증했다. 앱 부팅·migration·worker 실행·메시지 저장 없이 orchestration을 직접 호출했다. 따라서 아래 시간에는 운영 요청 대기열, DB 메시지 저장, ingress/CDN, FE 표시 시간이 포함되지 않는다.
 
-측정 스크립트는 `scripts/benchmark-research.cjs`다. 최근 7일 답변 통계 조회는 0행이어서 운영 p50/p95를 추정할 수 없었다. 다음 값은 소수의 순차 실행 표본이며, 모델 지연과 캐시 상태의 영향을 받는다.
+측정 스크립트는 `scripts/benchmark-research.cjs`다. `stats`·`live`만 읽기 전용 DB 연결을 열며 `web`·`models`는 DB 없이 실행한다. `BENCHMARK_WIDGET_KEY_ID`로 `live`에서 측정할 위젯을 지정할 수 있으며, 기존 공지·웹 허용 목록은 그대로 적용된다. `node --test scripts/benchmark-research.test.cjs`로 외부 연결 없이 측정 옵션을 검증한다. 최근 7일 답변 통계 조회는 0행이어서 운영 p50/p95를 추정할 수 없었다. 다음 값은 소수의 순차 실행 표본이며, 모델 지연과 캐시 상태의 영향을 받는다.
 
 | 질문/버전 | 조사 시간 | 첫 안전 출력 | 전체 완료 | 관찰 |
 | --- | ---: | ---: | ---: | --- |

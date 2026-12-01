@@ -527,6 +527,51 @@ describe('ChatService feedback', () => {
     expect(db.executeCalls).toBe(2);
   });
 
+  it.each([undefined, 'other-conversation'])(
+    'rejects scoped regeneration for %s before claiming it',
+    async (scope) => {
+      const { service, db } = createService();
+      queueBadFeedbackTarget(db);
+      db.queueSelect([]);
+      db.queueSelect([
+        {
+          content: 'scoped question',
+          createdAt,
+          metadata: { conversationId: 'original-conversation' },
+        },
+      ]);
+      await expect(
+        service.getAnswerRegenerationTarget(
+          sessionId,
+          messageId,
+          undefined,
+          undefined,
+          scope,
+        ),
+      ).rejects.toThrow('Original conversation does not match');
+      expect(db.executeCalls).toBe(1);
+    },
+  );
+
+  it('permits the matching explicit scope and still validates the original attachments', async () => {
+    const { service, db } = createService();
+    queueBadFeedbackTarget(db);
+    db.queueSelect([]);
+    const metadata = { conversationId: 'original-conversation' };
+    db.queueSelect([{ content: 'scoped question', createdAt, metadata }]);
+    const validateOriginal = jest.fn();
+    const result = await service.getAnswerRegenerationTarget(
+      sessionId,
+      messageId,
+      validateOriginal,
+      undefined,
+      'original-conversation',
+    );
+    expect(result.userMetadata).toEqual(metadata);
+    expect(validateOriginal).toHaveBeenCalledWith(metadata);
+    expect(db.executeCalls).toBe(2);
+  });
+
   it('rejects regeneration unless the answer has BAD feedback', async () => {
     const { service, db } = createService();
     db.queueSelect([

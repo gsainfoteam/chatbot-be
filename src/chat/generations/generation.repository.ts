@@ -186,12 +186,6 @@ export class GenerationRepository {
           session.sessionId,
           input.originalAnswerMessageId!,
           (metadata) => {
-            if (
-              (metadata?.conversationId ?? undefined) !== input.conversationId
-            )
-              throw new BadRequestException(
-                'Original conversation does not match',
-              );
             const platform = metadata?.platform as
               | {
                   localConversationId?: string;
@@ -214,6 +208,7 @@ export class GenerationRepository {
               );
           },
           tx,
+          input.conversationId,
         );
         const platform = target.userMetadata?.platform as
           | { question?: string }

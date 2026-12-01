@@ -448,6 +448,7 @@ export class ChatService {
     messageId: string,
     validateOriginal?: (metadata: Record<string, unknown> | null) => void,
     transaction?: Parameters<Parameters<Database['transaction']>[0]>[0],
+    conversationId?: string,
   ): Promise<AnswerRegenerationTarget> {
     const operation = async (
       tx: Parameters<Parameters<Database['transaction']>[0]>[0],
@@ -536,6 +537,10 @@ export class ChatService {
       }
 
       const userMetadata = this.toMetadataRecord(previousUserMessage.metadata);
+      // Legacy regeneration callers omit the scope and may only claim legacy
+      // answers. Validate before consuming the one-time regeneration right.
+      if ((userMetadata?.conversationId ?? undefined) !== conversationId)
+        throw new BadRequestException('Original conversation does not match');
       validateOriginal?.(userMetadata);
 
       await tx.execute(sql`

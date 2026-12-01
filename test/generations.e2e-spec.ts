@@ -1151,6 +1151,14 @@ suite('durable generations with PostgreSQL and two instances', () => {
       kind: 'regenerate',
       originalAnswerMessageId: first.answerMessageId,
     };
+    // Both legacy text/image callers omit the scope. Reject before consuming
+    // regeneration, so the scoped generation API can still accept this answer.
+    await expect(
+      chat.getAnswerRegenerationTarget(
+        session.sessionId,
+        first.answerMessageId,
+      ),
+    ).rejects.toThrow('Original conversation does not match');
     expect((await post({ ...retry, conversationId: b })).statusCode).toBe(400);
     expect((await post(retry)).statusCode).toBe(400);
     const regenerated = await post({ ...retry, conversationId: a });

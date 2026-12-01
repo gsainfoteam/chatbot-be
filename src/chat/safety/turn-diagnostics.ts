@@ -25,6 +25,8 @@ export type TurnDiagnostics = {
   rounds?: number;
   stopReason?: string;
   assessment?: ResearchAssessment;
+  /** Nonempty when the saved assessment predates additional evidence. */
+  postAssessmentPaths?: string[];
   toolCalls?: Record<string, number>;
   toolFailures?: number;
   researchMs?: number;

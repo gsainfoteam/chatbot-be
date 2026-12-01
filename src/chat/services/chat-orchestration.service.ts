@@ -331,6 +331,7 @@ export class ChatOrchestrationService {
                 maskPersonalInfo(JSON.stringify(agentResult.assessment)),
               )
             : undefined,
+          postAssessmentPaths: agentResult.postAssessmentPaths,
           researchMs: agentResult.elapsedMs,
           researchModel: agentResult.model,
           maxRounds: agentResult.maxRounds,
@@ -348,19 +349,31 @@ export class ChatOrchestrationService {
             .length,
         });
       this.logger.log(`[PERF] agent research: ${Date.now() - t0}ms`);
+      const postAssessmentPaths = new Set(
+        agentResult.postAssessmentPaths ?? [],
+      );
       const selected = agentResult.assessment
-        ? agentResult.documents.filter((d) =>
-            agentResult.assessment!.evidencePaths.includes(d.path),
+        ? agentResult.documents.filter(
+            (d) =>
+              agentResult.assessment!.evidencePaths.includes(d.path) ||
+              postAssessmentPaths.has(d.path),
           )
         : agentResult.documents;
       const selectedUrls = new Set(selected.flatMap((d) => d.sourceUrls ?? []));
       return {
         content:
           selected
-            .map((doc) => formatRelevantDocument(doc.content))
+            .map(
+              (doc) =>
+                (postAssessmentPaths.has(doc.path)
+                  ? '[이전 조사 평가 이후 수집된 추가 자료 — 질문과의 관련성 및 대상·시점·조건 일치를 확인할 것]\n'
+                  : '') + formatRelevantDocument(doc.content),
+            )
             .join('\n') +
-          (selected.length && agentResult.assessment?.outcome === 'partial'
-            ? '\n[조사에서 확인하지 못한 항목 — 답변에서도 확인 불가를 명시하고 추정하지 말 것]\n' +
+          (selected.length && agentResult.assessment?.unresolvedQuestions.length
+            ? (postAssessmentPaths.size
+                ? '\n[추가 조사 전 미확인 항목 — 추가 자료에서 직접 확인된 항목만 답하고, 여전히 근거가 없는 항목은 확인 불가를 명시할 것. 새 자료가 있다는 이유만으로 해결되었다고 가정하지 말 것]\n'
+                : '\n[조사에서 확인하지 못한 항목 — 답변에서도 확인 불가를 명시하고 추정하지 말 것]\n') +
               agentResult.assessment.unresolvedQuestions
                 .map((q) => `- ${maskPersonalInfo(q)}`)
                 .join('\n')
@@ -908,7 +921,10 @@ export class ChatOrchestrationService {
           diagnostics.scope &&
           !['gist', 'followup'].includes(diagnostics.scope);
         diagnostics.totalMs = Date.now() - startedAt;
-        diagnostics.outcomeBasis = diagnostics.assessment
+        const currentAssessment = diagnostics.postAssessmentPaths?.length
+          ? undefined
+          : diagnostics.assessment;
+        diagnostics.outcomeBasis = currentAssessment
           ? 'research-assessment'
           : 'response-heuristic';
         diagnostics.outcome = refusalScope
@@ -919,7 +935,7 @@ export class ChatOrchestrationService {
                   streamResult.accumulatedContent,
                 )
               ? 'source-only'
-              : diagnostics.assessment?.outcome === 'partial' ||
+              : currentAssessment?.outcome === 'partial' ||
                   /그 외 내용은 현재 확인 가능한 정보에 없습니다/.test(
                     streamResult.accumulatedContent,
                   )

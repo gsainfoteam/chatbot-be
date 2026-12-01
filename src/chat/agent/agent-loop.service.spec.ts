@@ -1018,3 +1018,99 @@ describe('validated assessment survives extra research', () => {
     ).toBeUndefined();
   });
 });
+
+describe('evidence collected after an assessment', () => {
+  const finish = (
+    outcome: 'partial' | 'complete' = 'partial',
+  ): LlmToolCall => ({
+    id: 'finish-' + outcome,
+    type: 'function',
+    function: {
+      name: 'finish_research',
+      arguments: JSON.stringify({
+        outcome,
+        evidencePaths: ['문서/규정'],
+        unresolvedQuestions: outcome === 'partial' ? ['이용료'] : [],
+        reason: '근거 평가',
+      }),
+    },
+  });
+  const web: LlmToolCall = {
+    id: 'web',
+    type: 'function',
+    function: {
+      name: 'search_web',
+      arguments: JSON.stringify({ query: '이용료', reason: '요금 확인' }),
+    },
+  };
+  const finding = {
+    text: '학생 이용료는 27000원이다.',
+    sources: [
+      {
+        url: 'https://gist.ac.kr/fee',
+        domain: 'gist.ac.kr',
+        official: true,
+        resolved: true,
+      },
+    ],
+  };
+  const initial = () => [
+    response([toolCall('docs', '규정')]),
+    response([finish()]),
+    response([web]),
+  ];
+  it.each(['max-rounds', 'llm-error', 'unassessed'] as const)(
+    'retains new web evidence separately from the previous assessment on %s',
+    async (ending) => {
+      const { run } = setup(
+        [
+          ...initial(),
+          ...(ending === 'llm-error'
+            ? [new Error('timeout')]
+            : ending === 'unassessed'
+              ? [response(undefined, 'DONE')]
+              : []),
+        ],
+        {
+          config: { AGENT_MAX_ROUNDS: ending === 'max-rounds' ? 3 : 4 },
+          webFindings: [finding],
+        },
+      );
+      const result = await run({
+        enabledTools: ['search_documents', 'search_web'],
+        seed: {
+          documents: [{ path: 'rejected', content: '이미 제외된 자료' }],
+          usedResources: [],
+        },
+      });
+      const webPath = result.documents.find((d) =>
+        d.path.startsWith('web-search/'),
+      )!.path;
+      expect(result.stopReason).toBe(ending);
+      expect(result.assessment?.evidencePaths).toEqual(['문서/규정']);
+      expect(result.assessment?.unresolvedQuestions).toEqual(['이용료']);
+      expect(result.postAssessmentPaths).toEqual([webPath]);
+      expect(result.postAssessmentPaths).not.toContain('rejected');
+    },
+  );
+  it('lets a new valid assessment exclude a new document again', async () => {
+    const { run } = setup([...initial(), response([finish('complete')])], {
+      config: { AGENT_MAX_ROUNDS: 4 },
+      webFindings: [finding],
+    });
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(result.assessment?.outcome).toBe('complete');
+    expect(result.assessment?.evidencePaths).toEqual(['문서/규정']);
+    expect(result.postAssessmentPaths).toEqual([]);
+  });
+  it('does not treat an empty web result as additional evidence', async () => {
+    const { run } = setup(initial(), { config: { AGENT_MAX_ROUNDS: 3 } });
+    const result = await run({
+      enabledTools: ['search_documents', 'search_web'],
+    });
+    expect(result.postAssessmentPaths).toEqual([]);
+    expect(result.assessment?.unresolvedQuestions).toEqual(['이용료']);
+  });
+});

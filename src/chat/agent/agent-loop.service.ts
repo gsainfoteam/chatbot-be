@@ -121,6 +121,7 @@ export class AgentLoopService {
     const pendingCandidates = new Set<string>();
     const callCounts = new Map<string, number>();
     let assessment: ResearchAssessment | undefined;
+    let assessedPaths: ReadonlySet<string> | undefined;
     const emit = (step: AgentStep) => {
       step = {
         ...step,
@@ -306,6 +307,7 @@ export class AgentLoopService {
           // Keep the last validated evidence selection and uncertainty even if
           // further research hits a round/time limit or a provider failure.
           assessment = proposedAssessment;
+          assessedPaths = collected.paths();
           if (!untriedWeb) {
             stopReason =
               assessment.outcome === 'complete' ? 'ready' : 'exhausted';
@@ -316,7 +318,7 @@ export class AgentLoopService {
           role: 'tool',
           tool_call_id: toolCalls[0].id,
           name: FINISH_RESEARCH,
-          content: `${untriedWeb ? '미해결 질문이 있고 search_web을 아직 시도하지 않았습니다. 내부 문서와 활성화된 공지를 확인한 뒤 웹에서 남은 항목을 확인하세요.\n' : ''}종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다.\n사용 가능한 evidencePaths: ${JSON.stringify([...collected.paths()])}\n아직 읽지 않은 candidate: ${JSON.stringify([...pendingCandidates])}\n위 경로를 정확히 사용하세요. 관련 후보는 추가 조사하고, 제외할 후보는 정확한 candidate 경로와 이유를 skippedCandidates에 넣으세요. 확인하지 못한 항목은 unresolvedQuestions에 남기세요. 확보하지 않은 /summary 경로는 근거가 아닙니다.`,
+          content: `${untriedWeb ? '미해결 질문이 있고 search_web을 아직 시도하지 않았습니다. 내부 문서와 활성화된 공지를 확인한 뒤 웹에서 남은 항목을 확인하고 추가 근거를 반영해 finish_research를 다시 호출하세요.\n' : ''}종료 판단이 유효하지 않거나 아직 읽지 않은 후보가 있습니다.\n사용 가능한 evidencePaths: ${JSON.stringify([...collected.paths()])}\n아직 읽지 않은 candidate: ${JSON.stringify([...pendingCandidates])}\n위 경로를 정확히 사용하세요. 관련 후보는 추가 조사하고, 제외할 후보는 정확한 candidate 경로와 이유를 skippedCandidates에 넣으세요. 확인하지 못한 항목은 unresolvedQuestions에 남기세요. 확보하지 않은 /summary 경로는 근거가 아닙니다.`,
         });
         continue;
       }
@@ -389,6 +391,13 @@ export class AgentLoopService {
       rounds,
       stopReason,
       assessment,
+      ...(assessedPaths
+        ? {
+            postAssessmentPaths: [...collected.paths()].filter(
+              (path) => !assessedPaths.has(path),
+            ),
+          }
+        : {}),
       elapsedMs: Date.now() - startedAt,
       model,
       maxRounds: this.config.maxRounds,

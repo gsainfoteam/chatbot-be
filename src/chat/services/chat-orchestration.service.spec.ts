@@ -146,6 +146,84 @@ describe('ChatOrchestrationService', () => {
       }),
     );
   });
+  it.each(['partial', 'insufficient'] as const)(
+    'passes post-assessment evidence to the answer without forcing stale %s conclusions',
+    async (outcome) => {
+      const url = 'https://www.gist.ac.kr/fee';
+      const { run, llmClient, chatService, writtenSse } = setup(
+        createCatalog(),
+        {
+          agentEnabled: true,
+          vectorSelection: {
+            rootPaths: ['학사편람/졸업요건'],
+            detailPaths: [],
+            confident: false,
+          },
+          agentRun: async () => ({
+            documents: [
+              { path: 'accepted', content: '선택된 기존 자료' },
+              { path: 'rejected', content: '이미 제외된 무관한 자료' },
+              {
+                path: 'web-search/fee',
+                content: `학생 이용료는 27000원이다. [공식 안내](${url})`,
+                sourceUrls: [url],
+              },
+            ],
+            usedResources: [],
+            sources: [
+              {
+                kind: 'web',
+                id: url,
+                title: '공식 안내',
+                url,
+                opened: true,
+                official: true,
+              },
+            ],
+            steps: [],
+            rounds: 3,
+            stopReason: 'max-rounds',
+            assessment: {
+              outcome,
+              evidencePaths: outcome === 'partial' ? ['accepted'] : [],
+              unresolvedQuestions: ['이용료', '주말 시간'],
+              reason: '추가 검색 전 평가',
+            },
+            postAssessmentPaths: ['web-search/fee'],
+          }),
+        },
+      );
+      await run(
+        'GIST 시설 이용료와 주말 시간',
+        undefined,
+        `학생 이용료는 27000원입니다. [공식 안내](${url})`,
+      );
+      const prompt = JSON.stringify(
+        llmClient.generateFinalResponseStream.mock.calls,
+      );
+      expect(prompt).toContain('학생 이용료는 27000원이다');
+      expect(prompt).not.toContain('이미 제외된 무관한 자료');
+      expect(prompt).toContain('추가 조사 전 미확인 항목');
+      expect(prompt).toContain('여전히 근거가 없는 항목은 확인 불가');
+      expect(prompt).toContain('주말 시간');
+      expect(prompt).not.toContain('답변에서도 확인 불가를 명시하고');
+      expect(writtenSse()).toContain(url);
+      expect(chatService.createMessage).toHaveBeenCalledWith(
+        'session-id',
+        expect.objectContaining({
+          role: MessageRole.ASSISTANT,
+          metadata: expect.objectContaining({
+            evaluation: expect.objectContaining({
+              postAssessmentPaths: ['web-search/fee'],
+              outcomeBasis: 'response-heuristic',
+              outcome: 'answered',
+            }),
+          }),
+        }),
+      );
+    },
+  );
+
   it('researches external sources even when the internal catalog is empty', async () => {
     const { run, agentLoopService } = setup(EMPTY_CATALOG, {
       agentEnabled: true,

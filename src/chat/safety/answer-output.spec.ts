@@ -77,6 +77,13 @@ describe('low-latency incremental output', () => {
       new AnswerOutputFilter().push('안녕하세요. 바로 안내해 드릴게요.'),
     ).toBe('안녕하세요. 바로 안내해 드릴게요.');
   });
+  it('processes a large non-URL delta without quadratic prefix checks', () => {
+    const text = 'H'.repeat(100000) + '!';
+    const start = performance.now();
+    expect(new AnswerOutputFilter().push(text)).toBe(text);
+    // Generous margin for CI; the regression takes seconds on this input.
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
   it.each([
     '연락 900101-1234567 입니다.',
     'abc900101-1234567def',
@@ -131,6 +138,11 @@ describe('standalone answer links', () => {
     '<HTTPS://library.gist.ac.kr/>',
     'https://example.com/20231234?from=20260101&to=20261231#20241234',
     '[신청](https://example.com/20231234?from=20260101&to=20261231#20241234)',
+    'https://example.com/?ids[]=20231234',
+    'https://example.com/?ids[0]=20231234&ids[1]=20241234',
+    'https://example.com/?ids[nested[0]]=20231234',
+    '<https://[::1]/?ids[]=20231234>',
+    '[신청](https://example.com/?ids[]=20231234)',
   ])('preserves links across every stream boundary: %s', (text) => {
     // Both the direct path (no sources) and agent path permit standalone links.
     for (const sources of [[], [source]]) {
@@ -147,6 +159,46 @@ describe('standalone answer links', () => {
       }
       expect(render([...text])).toBe(text);
     }
+  });
+
+  it.each(['"', "'"])(
+    'masks personal info in a %s-quoted Markdown title across every stream boundary',
+    (quote) => {
+      const url = 'https://example.com/20231234?ids[]=20241234';
+      const text = `[문의](${url} ${quote}연락 010-1234-5678 학번 20231234 주민 900101-1234567${quote})`;
+      const expected = `[문의](${url} ${quote}연락 [휴대전화 번호 가림] 학번 [학번 가림] 주민 [주민등록번호 가림]${quote})`;
+      const render = (chunks: string[]) => {
+        const filter = new AnswerOutputFilter();
+        return (
+          chunks.map((chunk) => filter.push(chunk)).join('') +
+          filter.push('', true)
+        );
+      };
+      for (let at = 0; at <= text.length; at++) {
+        expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+      }
+      expect(render([...text])).toBe(expected);
+    },
+  );
+
+  it('stops URL protection at unmatched closing brackets and masks following prose', () => {
+    const text =
+      '[https://example.com/?ids[]=20231234]20241234 ' +
+      'https://example.com/>20251234 <https://example.com/>010-1234-5678';
+    const expected =
+      '[https://example.com/?ids[]=20231234][학번 가림] ' +
+      'https://example.com/>[학번 가림] <https://example.com/>[휴대전화 번호 가림]';
+    const render = (chunks: string[]) => {
+      const filter = new AnswerOutputFilter();
+      return (
+        chunks.map((chunk) => filter.push(chunk)).join('') +
+        filter.push('', true)
+      );
+    };
+    for (let at = 0; at <= text.length; at++) {
+      expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+    }
+    expect(render([...text])).toBe(expected);
   });
 
   it('masks personal info in labels and prose while preserving URL IDs', () => {

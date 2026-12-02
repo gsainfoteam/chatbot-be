@@ -1,6 +1,22 @@
 import { maskPersonalInfo } from '../agent/tools/ziggle/notice-text';
 import type { ExternalSource } from '../agent/agent.types';
 
+/** Keep query/IPv6 brackets inside URLs, but stop at a closing Markdown label. */
+function httpUrlEnd(text: string, start: number): number {
+  let brackets = 0;
+  let end = start;
+  for (; end < text.length; end++) {
+    const char = text[end];
+    if (/[\s<>\ue000]/.test(char)) break;
+    if (char === '[') brackets++;
+    if (char === ']') {
+      if (brackets === 0) break;
+      brackets--;
+    }
+  }
+  return end;
+}
+
 export function safeSources(sources: ExternalSource[]): ExternalSource[] {
   const byUrl = new Map<string, ExternalSource>();
   for (const source of sources) {
@@ -88,7 +104,15 @@ export class AnswerOutputFilter {
           i += citation[0].length - 1;
           continue;
         }
-        const close = suffix.indexOf(']');
+        let close = -1;
+        let brackets = 1;
+        for (let j = 1; j < suffix.length && suffix[j] !== '\n'; j++) {
+          if (suffix[j] === '[') brackets++;
+          if (suffix[j] === ']' && --brackets === 0) {
+            close = j;
+            break;
+          }
+        }
         const newline = suffix.indexOf('\n');
         if (newline >= 0 && (close < 0 || newline < close)) continue;
         if (close === suffix.length - 1 && final) {
@@ -115,6 +139,7 @@ export class AnswerOutputFilter {
         } else i += close;
       } else if (this.pending[i].toLowerCase() === 'h') {
         if (
+          suffix.length <= 'https://'.length &&
           (!final || suffix.length >= 4) &&
           ['http://', 'https://'].some((prefix) =>
             prefix.startsWith(suffix.toLowerCase()),
@@ -124,14 +149,15 @@ export class AnswerOutputFilter {
           candidate = 'link';
           break;
         }
-        const url = /^https?:\/\/[^\s<>\]]*/i.exec(suffix);
+        const url = /^https?:\/\//i.exec(suffix);
         if (url) {
-          if (i + url[0].length === this.pending.length && !final) {
+          const end = httpUrlEnd(this.pending, i + url[0].length);
+          if (end === this.pending.length && !final) {
             cut = i;
             candidate = 'link';
             break;
           }
-          i += url[0].length - 1;
+          i = end - 1;
         }
       }
     }
@@ -187,18 +213,32 @@ export class AnswerOutputFilter {
     result = result.replace(/\[([^\]\n]*)\]\([^\n)]*(?=\n)/g, '$1');
     result = result.replace(
       /\[([^\]\n]*)\]\(([^\n)]*)\)/g,
-      (_, label: string, url: string) => {
+      (_, label: string, destination: string) => {
+        // Only the destination URL is exempt from masking, not its optional title.
+        const [url, title] = /^(\S*)([\s\S]*)$/.exec(destination)!.slice(1);
         const source = this.sources.find((s) => s.url === url);
         if (source) return link(source);
         return /^https?:\/\//i.test(url)
-          ? `[${label}](${preserve(url)})`
+          ? `[${label}](${preserve(url)}${title})`
           : label;
       },
     );
-    result = result.replace(/https?:\/\/[^\s<>\]\ue000]+/gi, (url) => {
+    const parts: string[] = [];
+    const httpPrefix = /https?:\/\//gi;
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = httpPrefix.exec(result))) {
+      const end = httpUrlEnd(result, httpPrefix.lastIndex);
+      const url = result.slice(match.index, end);
       const source = this.sources.find((s) => s.url === url);
-      return source ? link(source) : preserve(url);
-    });
+      parts.push(
+        result.slice(cursor, match.index),
+        source ? link(source) : preserve(url),
+      );
+      cursor = httpPrefix.lastIndex = end;
+    }
+    parts.push(result.slice(cursor));
+    result = parts.join('');
     // A future chunk may turn one student ID into a list. Stream conservatively:
     // mask every student-ID-shaped number, including ambiguous dates/document IDs.
     result = result.replace(/[+\d][\d\s().+-]*/g, (run) =>

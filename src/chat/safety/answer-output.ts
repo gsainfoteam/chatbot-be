@@ -24,11 +24,11 @@ export function safeSources(sources: ExternalSource[]): ExternalSource[] {
   return [...byUrl.values()];
 }
 
-/** The model emits opaque citation IDs; only the server supplies URLs and labels. */
+/** Source citations use opaque IDs; standalone links may be emitted directly. */
 export function citationInstructions(sources: ExternalSource[]): string {
   if (!sources.length) return '';
   return (
-    '\n\n[출처 인용 계약]\n공지·외부 자료를 근거로 쓴 문장에는 아래 [cite:N] 표지를 붙이세요. URL이나 마크다운 링크를 직접 만들지 마세요. 실제로 사용한 출처만 인용하세요. 표지는 서버가 링크로 바꿉니다.\n' +
+    '\n\n[출처 인용 계약]\n공지·외부 자료를 근거로 쓴 문장에는 아래 [cite:N] 표지를 붙이세요. 홈페이지·신청 페이지 등의 주소는 URL이나 마크다운 링크로 직접 표시해도 됩니다. 실제로 사용한 출처만 인용하세요. 표지는 서버가 링크로 바꿉니다.\n' +
     sources.map((s, i) => `[cite:${i + 1}] ${s.title} (${s.url})`).join('\n')
   );
 }
@@ -113,16 +113,18 @@ export class AnswerOutputFilter {
           }
           i += end;
         } else i += close;
-      } else if (this.pending[i] === 'h') {
+      } else if (this.pending[i].toLowerCase() === 'h') {
         if (
           (!final || suffix.length >= 4) &&
-          ['http://', 'https://'].some((prefix) => prefix.startsWith(suffix))
+          ['http://', 'https://'].some((prefix) =>
+            prefix.startsWith(suffix.toLowerCase()),
+          )
         ) {
           cut = i;
           candidate = 'link';
           break;
         }
-        const url = /^https?:\/\/[^\s<>\]]*/.exec(suffix);
+        const url = /^https?:\/\/[^\s<>\]]*/i.exec(suffix);
         if (url) {
           if (i + url[0].length === this.pending.length && !final) {
             cut = i;
@@ -162,14 +164,18 @@ export class AnswerOutputFilter {
 
   private render(text: string): string {
     const replacements: string[] = [];
+    // Keep URL paths/query IDs intact while masking personal info in prose.
+    const preserve = (value: string): string => {
+      replacements.push(value);
+      return `\ue000${replacements.length - 1}\ue000`;
+    };
     const link = (source: ExternalSource): string => {
       this.cited.add(source.url);
       const title = source.title
         .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
         .replace(/[[\]\\\r\n]/g, ' ');
       const url = source.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
-      replacements.push(`[${title}](${url})`);
-      return `\ue000${replacements.length - 1}\ue000`;
+      return preserve(`[${title}](${url})`);
     };
     let result = text
       .replace(/\ue000/g, '')
@@ -183,12 +189,15 @@ export class AnswerOutputFilter {
       /\[([^\]\n]*)\]\(([^\n)]*)\)/g,
       (_, label: string, url: string) => {
         const source = this.sources.find((s) => s.url === url);
-        return source ? link(source) : label;
+        if (source) return link(source);
+        return /^https?:\/\//i.test(url)
+          ? `[${label}](${preserve(url)})`
+          : label;
       },
     );
-    result = result.replace(/https?:\/\/[^\s<>\]]+/g, (url) => {
+    result = result.replace(/https?:\/\/[^\s<>\]\ue000]+/gi, (url) => {
       const source = this.sources.find((s) => s.url === url);
-      return source ? link(source) : '[확인되지 않은 링크 생략]';
+      return source ? link(source) : preserve(url);
     });
     // A future chunk may turn one student ID into a list. Stream conservatively:
     // mask every student-ID-shaped number, including ambiguous dates/document IDs.

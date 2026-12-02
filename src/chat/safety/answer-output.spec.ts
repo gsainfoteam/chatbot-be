@@ -42,14 +42,15 @@ describe('streamed answer privacy and citations', () => {
     expect(result).not.toContain('cite:');
     expect(f.usedSources()).toEqual([source]);
   });
-  it('removes invented links while retaining emails and office numbers', () => {
+  it('preserves unregistered links without adding them to cited sources', () => {
     const f = new AnswerOutputFilter([source]);
     const result = f.push(
-      '[학교](https://evil.example) help@gist.ac.kr 062-715-1234',
+      '[학교](https://www.gist.ac.kr) help@gist.ac.kr 062-715-1234',
       true,
     );
-    expect(result).not.toContain('evil.example');
+    expect(result).toContain('[학교](https://www.gist.ac.kr)');
     expect(result).toContain('help@gist.ac.kr 062-715-1234');
+    expect(f.usedSources()).toEqual([]);
   });
   it('rejects unsafe source URLs and sanitizes source titles', () => {
     expect(safeSources([{ ...source, url: 'javascript:alert(1)' }])).toEqual(
@@ -100,9 +101,7 @@ describe('low-latency incremental output', () => {
       for (let at = 0; at <= text.length; at++)
         expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
       expect(render([...text])).toBe(expected);
-      expect(expected).not.toMatch(
-        /900101|1234.?5678|2023123[456]|unverified\.example/,
-      );
+      expect(expected).not.toMatch(/900101|1234.?5678|2023123[456]/);
     },
   );
   it('conservatively masks even a single student-ID candidate before a later list exists', () => {
@@ -121,6 +120,62 @@ describe('low-latency incremental output', () => {
     expect(
       unclosed.push('[링크](https://bad') + unclosed.push('', true),
     ).not.toContain('https');
+  });
+});
+
+describe('standalone answer links', () => {
+  it.each([
+    'GIST 도서관 공식 홈페이지 주소는 https://library.gist.ac.kr 입니다.',
+    'GIST 도서관 공식 홈페이지 주소는 [도서관](https://library.gist.ac.kr/)',
+    'http://library.gist.ac.kr/',
+    '<HTTPS://library.gist.ac.kr/>',
+    'https://example.com/20231234?from=20260101&to=20261231#20241234',
+    '[신청](https://example.com/20231234?from=20260101&to=20261231#20241234)',
+  ])('preserves links across every stream boundary: %s', (text) => {
+    // Both the direct path (no sources) and agent path permit standalone links.
+    for (const sources of [[], [source]]) {
+      const render = (chunks: string[]) => {
+        const filter = new AnswerOutputFilter(sources);
+        const output =
+          chunks.map((chunk) => filter.push(chunk)).join('') +
+          filter.push('', true);
+        expect(filter.usedSources()).toEqual([]);
+        return output;
+      };
+      for (let at = 0; at <= text.length; at++) {
+        expect(render([text.slice(0, at), text.slice(at)])).toBe(text);
+      }
+      expect(render([...text])).toBe(text);
+    }
+  });
+
+  it('masks personal info in labels and prose while preserving URL IDs', () => {
+    const text =
+      '[학번 20231234 연락 010-1234-5678](https://example.com/20231234)' +
+      ' 연락 010-1234-5678 학번 20231234 입니다.';
+    for (let at = 0; at <= text.length; at++) {
+      const filter = new AnswerOutputFilter();
+      const output =
+        filter.push(text.slice(0, at)) +
+        filter.push(text.slice(at)) +
+        filter.push('', true);
+      expect(output).toBe(
+        '[학번 [학번 가림] 연락 [휴대전화 번호 가림]](https://example.com/20231234)' +
+          ' 연락 [휴대전화 번호 가림] 학번 [학번 가림] 입니다.',
+      );
+    }
+  });
+
+  it('keeps registered links and citation source tracking', () => {
+    const filter = new AnswerOutputFilter([source]);
+    const output = filter.push(
+      `[공지](${source.url}) ${source.url} [cite:1] https://library.gist.ac.kr`,
+      true,
+    );
+    expect(output).toBe(
+      `[장학금 공지](${source.url}) `.repeat(3) + 'https://library.gist.ac.kr',
+    );
+    expect(filter.usedSources()).toEqual([source]);
   });
 });
 

@@ -36,6 +36,22 @@ describe('durable generation provider consumption', () => {
       ),
     ).rejects.toThrow();
   });
+  it('persists a homepage URL split across provider events without sources', async () => {
+    const answer =
+      'GIST 도서관 공식 홈페이지 주소는 [도서관](https://library.gist.ac.kr/)입니다.';
+    const sink = jest.fn(async (_text: string) => {});
+    const result = await transport.consume(
+      Readable.from([
+        ...[...answer].map((character) => token(character)),
+        'data: [DONE]\n\n',
+      ]),
+      new AnswerOutputFilter(),
+      sink,
+      new AbortController().signal,
+    );
+    expect(result.accumulatedContent).toBe(answer);
+    expect(sink.mock.calls.map(([text]) => text).join('')).toBe(answer);
+  });
   it('aborts a stalled provider independently of any subscriber', async () => {
     const stream = new PassThrough();
     const controller = new AbortController();

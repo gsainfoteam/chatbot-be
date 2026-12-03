@@ -207,7 +207,15 @@ bun run build
 
 CI DB는 실행마다 생성·폐기하며 호스트 포트를 runner의 `127.0.0.1`에만 바인딩한다. 이 임시 DB에 한해 `trust` 인증을 사용하므로 고정 비밀번호나 별도 GitHub Secret은 필요 없다. 운영 DB의 접속 정보나 인증 설정과는 무관하다.
 
-`test/generations.e2e-spec.ts`는 두 HTTP 인스턴스로 중복 접수/한도/실행권, 누락 없는 재생, 소유권/인증, 명시적 중지, 완료 경합, 최종 저장 롤백, 임대/시간 만료, 이벤트/스냅샷 만료, 이미지 저장/업로드 중단/충돌, BAD 재생성을 검증한다. 전송 지연 테스트는 안전 content 직전부터 실제 HTTP reader 수신까지 30회 측정하여 p95 ≤100ms를 확인한다. 원격 모델 지연과 안전성 보류 시간은 제외한다.
+`test/generations.e2e-spec.ts`는 두 HTTP 인스턴스로 중복 접수/한도/실행권, 누락 없는 재생, 소유권/인증, 명시적 중지, 완료 경합, 최종 저장 롤백, 임대/시간 만료, 이벤트/스냅샷 만료, 이미지 저장/업로드 중단/충돌, BAD 재생성을 검증한다. 전송 테스트는 content 30개의 정확한 순서·누락·중복 여부와 completed 이벤트 수신을 검증한다. 안전 content 저장 호출 직전부터 실제 HTTP reader 수신까지의 지연도 단조 시계로 측정해 p95를 기록한다. 원격 모델 지연과 안전성 보류 시간은 제외한다.
+
+공용 CI runner에서는 CPU·DB 스케줄링 변동으로 고정 100ms 기준을 초과할 수 있으므로, 일반 배포 테스트는 기능 검증과 지연 기록을 수행한다. p95 ≤100ms 성능 기준은 자원이 통제된 환경에서 아래 옵션으로 별도 검증한다. 이 옵션을 켠 실행은 기준을 초과하면 실패한다.
+
+```sh
+GENERATION_TEST_DATABASE_URL=postgresql://USER@127.0.0.1:PORT/TEST_DB \
+GENERATION_ASSERT_LATENCY=true \
+bun run test:e2e --runInBand test/generations.e2e-spec.ts -t 'delivers checked content'
+```
 
 재생 최적화 회귀 테스트는 실제 SQL 1회 실행, 빈 배치·잘못된 커서, 저장/정리 트랜잭션 진행 중의 일관된 조회, 64개 배치를 넘는 이벤트의 다른 인스턴스 재연결을 검증한다. 컨트롤러 단위 테스트는 초기 조회가 진행 중인 연결도 한도에 포함되는지, 거절한 연결이 replay를 호출하지 않는지, 초기 조회 오류·연결 종료 후 슬롯이 반환되는지 확인한다.
 

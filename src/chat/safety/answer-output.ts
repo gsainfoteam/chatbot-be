@@ -1,13 +1,19 @@
 import { maskPersonalInfo } from '../agent/tools/ziggle/notice-text';
 import type { ExternalSource } from '../agent/agent.types';
 
-/** Keep query/IPv6 brackets inside URLs, but stop at a closing Markdown label. */
+/** Bare URL boundaries; explicit Markdown destinations can still contain Unicode. */
 function httpUrlEnd(text: string, start: number): number {
   let brackets = 0;
+  let parens = 0;
   let end = start;
   for (; end < text.length; end++) {
     const char = text[end];
-    if (/[\s<>\ue000]/.test(char)) break;
+    if (/[\s<>"'\ue000]/.test(char) || char.charCodeAt(0) > 0x7f) break;
+    if (char === '(') parens++;
+    if (char === ')') {
+      if (parens === 0) break;
+      parens--;
+    }
     if (char === '[') brackets++;
     if (char === ']') {
       if (brackets === 0) break;
@@ -25,6 +31,12 @@ function markdownLabelEnd(text: string, start: number): number {
     if (text[i] === ']' && --brackets === 0) return i;
   }
   return -1;
+}
+
+function markdownPrefixStart(text: string, labelStart: number): number {
+  let start = labelStart;
+  while (start > 0 && text[start - 1] === '!') start--;
+  return start;
 }
 
 function maskAnswerText(text: string): string {
@@ -119,6 +131,16 @@ export class AnswerOutputFilter {
           break;
         }
         i += run.length - 1;
+      } else if (this.pending[i] === '!') {
+        let end = i + 1;
+        while (this.pending[end] === '!') end++;
+        // A following delta can turn a trailing ! into Markdown image syntax.
+        if (end === this.pending.length && !final) {
+          cut = i;
+          candidate = 'link';
+          break;
+        }
+        i = end - 1;
       } else if (this.pending[i] === '[') {
         const citation = /^\[cite:\d+\]/.exec(suffix);
         if (citation) {
@@ -133,7 +155,7 @@ export class AnswerOutputFilter {
           continue;
         }
         if (close < 0 || close === suffix.length - 1) {
-          cut = i;
+          cut = markdownPrefixStart(this.pending, i);
           candidate = 'link';
           break;
         }
@@ -144,7 +166,7 @@ export class AnswerOutputFilter {
             continue;
           }
           if (end < 0) {
-            cut = i;
+            cut = markdownPrefixStart(this.pending, i);
             candidate = 'link';
             break;
           }
@@ -226,7 +248,12 @@ export class AnswerOutputFilter {
       if (result[close + 1] !== '(') continue;
       const end = result.indexOf(')', close + 2);
       const newline = result.indexOf('\n', close + 2);
-      const label = maskAnswerText(result.slice(i + 1, close));
+      // Images may also be nested inside a link label (a clickable image).
+      const label = maskAnswerText(result.slice(i + 1, close)).replace(
+        /!+(?=\[)/g,
+        '',
+      );
+      let start = i;
       let rendered: string;
       let next: number;
       if (newline >= 0 && (end < 0 || newline < end)) {
@@ -238,6 +265,10 @@ export class AnswerOutputFilter {
         // Only the destination URL is exempt from masking, not its optional title.
         const [url, title] = /^(\S*)([\s\S]*)$/.exec(destination)!.slice(1);
         const source = this.sources.find((s) => s.url === url);
+        // Permit navigation links without triggering automatic remote image loads.
+        if (source || /^https?:\/\//i.test(url)) {
+          start = markdownPrefixStart(result, i);
+        }
         // Preserve the already-masked link as a unit so the bare-URL pass cannot
         // exempt URLs appearing in its label or title from privacy masking.
         rendered = source
@@ -249,7 +280,7 @@ export class AnswerOutputFilter {
             );
         next = end + 1;
       } else continue;
-      markdownParts.push(result.slice(markdownCursor, i), rendered);
+      markdownParts.push(result.slice(markdownCursor, start), rendered);
       markdownCursor = next;
       i = next - 1;
     }
@@ -268,10 +299,18 @@ export class AnswerOutputFilter {
     while ((match = httpPrefix.exec(result))) {
       const end = httpUrlEnd(result, httpPrefix.lastIndex);
       const url = result.slice(match.index, end);
-      const source = this.sources.find((s) => s.url === url);
+      let source = this.sources.find((s) => s.url === url);
+      let punctuation = '';
+      if (!source) {
+        // Trim sentence punctuation for lookup only; never change token boundaries
+        // or unregistered URLs, whose paths/queries may legitimately end in it.
+        const candidate = url.replace(/[.,]+$/, '');
+        source = this.sources.find((s) => s.url === candidate);
+        if (source) punctuation = url.slice(candidate.length);
+      }
       parts.push(
         result.slice(cursor, match.index),
-        source ? link(source) : preserve(url),
+        source ? link(source) + punctuation : preserve(url),
       );
       cursor = httpPrefix.lastIndex = end;
     }

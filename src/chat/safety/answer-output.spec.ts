@@ -78,7 +78,7 @@ describe('low-latency incremental output', () => {
     ).toBe('안녕하세요. 바로 안내해 드릴게요.');
   });
   it('processes a large non-URL delta without quadratic prefix checks', () => {
-    const text = 'H'.repeat(100000) + '!';
+    const text = 'H'.repeat(100000) + '.';
     const start = performance.now();
     expect(new AnswerOutputFilter().push(text)).toBe(text);
     // Generous margin for CI; the regression takes seconds on this input.
@@ -131,6 +131,97 @@ describe('low-latency incremental output', () => {
 });
 
 describe('standalone answer links', () => {
+  it.each([
+    [
+      'https://example.com)010-1234-5678',
+      'https://example.com)[휴대전화 번호 가림]',
+    ],
+    [
+      'https://example.com"010-1234-5678"',
+      'https://example.com"[휴대전화 번호 가림]"',
+    ],
+    [
+      "https://example.com'010-1234-5678'",
+      "https://example.com'[휴대전화 번호 가림]'",
+    ],
+    [
+      'https://example.com입니다010-1234-5678',
+      'https://example.com입니다[휴대전화 번호 가림]',
+    ],
+    [
+      'https://example.com/📚010-1234-5678',
+      'https://example.com/📚[휴대전화 번호 가림]',
+    ],
+    [
+      'https://example.com/a_(20231234))010-1234-5678',
+      'https://example.com/a_(20231234))[휴대전화 번호 가림]',
+    ],
+    [`(${source.url})`, `([장학금 공지](${source.url}))`],
+    [`${source.url}.`, `[장학금 공지](${source.url}).`],
+    [`${source.url}, 다음`, `[장학금 공지](${source.url}), 다음`],
+    [
+      `${source.url}입니다010-1234-5678`,
+      `[장학금 공지](${source.url})입니다[휴대전화 번호 가림]`,
+    ],
+  ])('separates bare URLs from adjacent prose: %s', (text, expected) => {
+    const render = (chunks: string[]) => {
+      const filter = new AnswerOutputFilter([source]);
+      const output =
+        chunks.map((chunk) => filter.push(chunk)).join('') +
+        filter.push('', true);
+      expect(filter.usedSources()).toEqual(
+        text.includes(source.url) ? [source] : [],
+      );
+      return output;
+    };
+    expect(render([text])).toBe(expected);
+    for (let at = 0; at <= text.length; at++) {
+      expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+    }
+    expect(render([...text])).toBe(expected);
+  });
+
+  it.each([
+    [
+      '![안내](https://example.com/image?message=hello)',
+      '[안내](https://example.com/image?message=hello)',
+    ],
+    [
+      '안내 !!![그림](https://example.com/image)입니다.',
+      '안내 [그림](https://example.com/image)입니다.',
+    ],
+    [
+      '![문의 [010-1234-5678]](http://example.com/20231234 "20241234")010-1234-5678',
+      '[문의 [[휴대전화 번호 가림]]](http://example.com/20231234 "[학번 가림]")[휴대전화 번호 가림]',
+    ],
+    [`![공지](${source.url})`, `[장학금 공지](${source.url})`],
+    [
+      '[![그림](https://example.com/image?message=hello)](https://www.gist.ac.kr)',
+      '[[그림](https://example.com/image?message=hello)](https://www.gist.ac.kr)',
+    ],
+    ['안내!', '안내!'],
+    ['![일반 텍스트]', '![일반 텍스트]'],
+  ])(
+    'renders inline images as links across every stream boundary: %s',
+    (text, expected) => {
+      const render = (chunks: string[]) => {
+        const filter = new AnswerOutputFilter([source]);
+        const output =
+          chunks.map((chunk) => filter.push(chunk)).join('') +
+          filter.push('', true);
+        expect(filter.usedSources()).toEqual(
+          text.includes(source.url) ? [source] : [],
+        );
+        return output;
+      };
+      expect(render([text])).toBe(expected);
+      for (let at = 0; at <= text.length; at++) {
+        expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+      }
+      expect(render([...text])).toBe(expected);
+    },
+  );
+
   it.each([
     [
       '[문의 [담당자]](https://example.com)010-1234-5678 입니다.',
@@ -198,6 +289,9 @@ describe('standalone answer links', () => {
     'https://example.com/?ids[nested[0]]=20231234',
     '<https://[::1]/?ids[]=20231234>',
     '[신청](https://example.com/?ids[]=20231234)',
+    '[안내](https://example.com/도서관/20231234)',
+    'https://example.com/path_(20231234)',
+    'https://example.com/path.,',
   ])('preserves links across every stream boundary: %s', (text) => {
     // Both the direct path (no sources) and agent path permit standalone links.
     for (const sources of [[], [source]]) {

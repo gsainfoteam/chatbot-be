@@ -17,6 +17,27 @@ function httpUrlEnd(text: string, start: number): number {
   return end;
 }
 
+/** Shared by streaming and rendering so nested labels have identical boundaries. */
+function markdownLabelEnd(text: string, start: number): number {
+  let brackets = 1;
+  for (let i = start + 1; i < text.length && text[i] !== '\n'; i++) {
+    if (text[i] === '[') brackets++;
+    if (text[i] === ']' && --brackets === 0) return i;
+  }
+  return -1;
+}
+
+function maskAnswerText(text: string): string {
+  // A future chunk may turn one student ID into a list. Stream conservatively:
+  // mask every student-ID-shaped number, including ambiguous dates/document IDs.
+  const masked = text.replace(/[+\d][\d\s().+-]*/g, (run) =>
+    maskPersonalInfo(run),
+  );
+  return maskPersonalInfo(masked)
+    .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
+    .replace(/\[cite:[^\]\n]*(?:\]|$)/g, '');
+}
+
 export function safeSources(sources: ExternalSource[]): ExternalSource[] {
   const byUrl = new Map<string, ExternalSource>();
   for (const source of sources) {
@@ -104,15 +125,7 @@ export class AnswerOutputFilter {
           i += citation[0].length - 1;
           continue;
         }
-        let close = -1;
-        let brackets = 1;
-        for (let j = 1; j < suffix.length && suffix[j] !== '\n'; j++) {
-          if (suffix[j] === '[') brackets++;
-          if (suffix[j] === ']' && --brackets === 0) {
-            close = j;
-            break;
-          }
-        }
+        const close = markdownLabelEnd(suffix, 0);
         const newline = suffix.indexOf('\n');
         if (newline >= 0 && (close < 0 || newline < close)) continue;
         if (close === suffix.length - 1 && final) {
@@ -203,26 +216,51 @@ export class AnswerOutputFilter {
       const url = source.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
       return preserve(`[${title}](${url})`);
     };
-    let result = text
-      .replace(/\ue000/g, '')
+    let result = text.replace(/\ue000/g, '');
+    const markdownParts: string[] = [];
+    let markdownCursor = 0;
+    for (let i = 0; i < result.length; i++) {
+      if (result[i] !== '[') continue;
+      const close = markdownLabelEnd(result, i);
+      if (close < 0) continue;
+      if (result[close + 1] !== '(') continue;
+      const end = result.indexOf(')', close + 2);
+      const newline = result.indexOf('\n', close + 2);
+      const label = maskAnswerText(result.slice(i + 1, close));
+      let rendered: string;
+      let next: number;
+      if (newline >= 0 && (end < 0 || newline < end)) {
+        // A newline terminates a malformed link; keep later paragraphs streamable.
+        rendered = preserve(label);
+        next = newline;
+      } else if (end >= 0) {
+        const destination = result.slice(close + 2, end);
+        // Only the destination URL is exempt from masking, not its optional title.
+        const [url, title] = /^(\S*)([\s\S]*)$/.exec(destination)!.slice(1);
+        const source = this.sources.find((s) => s.url === url);
+        // Preserve the already-masked link as a unit so the bare-URL pass cannot
+        // exempt URLs appearing in its label or title from privacy masking.
+        rendered = source
+          ? link(source)
+          : preserve(
+              /^https?:\/\//i.test(url)
+                ? `[${label}](${url}${maskAnswerText(title)})`
+                : label,
+            );
+        next = end + 1;
+      } else continue;
+      markdownParts.push(result.slice(markdownCursor, i), rendered);
+      markdownCursor = next;
+      i = next - 1;
+    }
+    markdownParts.push(result.slice(markdownCursor));
+    // Resolve citations after links to avoid inserting protected links inside labels.
+    result = markdownParts
+      .join('')
       .replace(/\[cite:(\d+)\]/g, (_, id: string) => {
         const source = this.sources[Number(id) - 1];
         return source ? link(source) : '';
       });
-    // A newline terminates a malformed link; keep later paragraphs streamable.
-    result = result.replace(/\[([^\]\n]*)\]\([^\n)]*(?=\n)/g, '$1');
-    result = result.replace(
-      /\[([^\]\n]*)\]\(([^\n)]*)\)/g,
-      (_, label: string, destination: string) => {
-        // Only the destination URL is exempt from masking, not its optional title.
-        const [url, title] = /^(\S*)([\s\S]*)$/.exec(destination)!.slice(1);
-        const source = this.sources.find((s) => s.url === url);
-        if (source) return link(source);
-        return /^https?:\/\//i.test(url)
-          ? `[${label}](${preserve(url)}${title})`
-          : label;
-      },
-    );
     const parts: string[] = [];
     const httpPrefix = /https?:\/\//gi;
     let cursor = 0;
@@ -239,14 +277,7 @@ export class AnswerOutputFilter {
     }
     parts.push(result.slice(cursor));
     result = parts.join('');
-    // A future chunk may turn one student ID into a list. Stream conservatively:
-    // mask every student-ID-shaped number, including ambiguous dates/document IDs.
-    result = result.replace(/[+\d][\d\s().+-]*/g, (run) =>
-      maskPersonalInfo(run),
-    );
-    result = maskPersonalInfo(result)
-      .replace(/(?:19|20)\d{6}/g, '[학번 가림]')
-      .replace(/\[cite:[^\]\n]*(?:\]|$)/g, '');
+    result = maskAnswerText(result);
     return result.replace(
       /\ue000(\d+)\ue000/g,
       (_, i: string) => replacements[Number(i)] ?? '',

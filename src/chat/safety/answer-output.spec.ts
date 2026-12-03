@@ -132,6 +132,61 @@ describe('low-latency incremental output', () => {
 
 describe('standalone answer links', () => {
   it.each([
+    [
+      '[문의 [담당자]](https://example.com)010-1234-5678 입니다.',
+      '[문의 [담당자]](https://example.com)[휴대전화 번호 가림] 입니다.',
+    ],
+    [
+      '[문의 [담당자 [20231234]]](https://example.com/20241234)900101-1234567 입니다.',
+      '[문의 [담당자 [[학번 가림]]]](https://example.com/20241234)[주민등록번호 가림] 입니다.',
+    ],
+    [
+      '[https://example.com/20231234](https://www.gist.ac.kr)',
+      '[https://example.com/[학번 가림]](https://www.gist.ac.kr)',
+    ],
+    [
+      '[문의 [https://example.com/010-1234-5678]](https://example.com/?ids[]=20231234)20241234',
+      '[문의 [https://example.com/[휴대전화 번호 가림]]](https://example.com/?ids[]=20231234)[학번 가림]',
+    ],
+    [
+      '[문의 [담당자]](https://example.com/20231234 "https://example.com/20241234")010-1234-5678',
+      '[문의 [담당자]](https://example.com/20231234 "https://example.com/[학번 가림]")[휴대전화 번호 가림]',
+    ],
+    [
+      `[문의 [담당자]](${source.url})010-1234-5678 입니다.`,
+      `[장학금 공지](${source.url})[휴대전화 번호 가림] 입니다.`,
+    ],
+    [
+      '[문의 [담당자]](문서\n010-1234-5678 입니다.',
+      '문의 [담당자]\n[휴대전화 번호 가림] 입니다.',
+    ],
+    [
+      '[https://example.com/20231234](문서)010-1234-5678',
+      'https://example.com/[학번 가림][휴대전화 번호 가림]',
+    ],
+    [
+      '[안내 [문의](https://example.com)010-1234-5678 입니다.]',
+      '[안내 [문의](https://example.com)[휴대전화 번호 가림] 입니다.]',
+    ],
+  ])('masks Markdown labels and surrounding prose: %s', (text, expected) => {
+    const render = (chunks: string[]) => {
+      const filter = new AnswerOutputFilter([source]);
+      const output =
+        chunks.map((chunk) => filter.push(chunk)).join('') +
+        filter.push('', true);
+      expect(filter.usedSources()).toEqual(
+        text.includes(source.url) ? [source] : [],
+      );
+      return output;
+    };
+    expect(render([text])).toBe(expected);
+    for (let at = 0; at <= text.length; at++) {
+      expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+    }
+    expect(render([...text])).toBe(expected);
+  });
+
+  it.each([
     'GIST 도서관 공식 홈페이지 주소는 https://library.gist.ac.kr 입니다.',
     'GIST 도서관 공식 홈페이지 주소는 [도서관](https://library.gist.ac.kr/)',
     'http://library.gist.ac.kr/',
@@ -228,6 +283,27 @@ describe('standalone answer links', () => {
       `[장학금 공지](${source.url}) `.repeat(3) + 'https://library.gist.ac.kr',
     );
     expect(filter.usedSources()).toEqual([source]);
+  });
+
+  it('resolves citations outside nested labels without leaking internal placeholders', () => {
+    const text =
+      '[문의 [cite:1] [https://example.com/20231234]](https://example.com/20241234)' +
+      ' [cite:1]';
+    const expected =
+      '[문의  [https://example.com/[학번 가림]]](https://example.com/20241234)' +
+      ` [장학금 공지](${source.url})`;
+    const render = (chunks: string[]) => {
+      const filter = new AnswerOutputFilter([source]);
+      const output =
+        chunks.map((chunk) => filter.push(chunk)).join('') +
+        filter.push('', true);
+      expect(filter.usedSources()).toEqual([source]);
+      return output;
+    };
+    for (let at = 0; at <= text.length; at++) {
+      expect(render([text.slice(0, at), text.slice(at)])).toBe(expected);
+    }
+    expect(render([...text])).toBe(expected);
   });
 });
 

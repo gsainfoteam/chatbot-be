@@ -1,5 +1,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { CronTime } from 'cron';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import type { NoticeIngestionLock } from './notice-ingestion-lock.service';
 import type { NoticeIngestionService } from './notice-ingestion.service';
 import {
   SUGGESTED_QUESTIONS_CRON,
@@ -20,7 +22,20 @@ function fixture({ enabled = true }: { enabled?: boolean } = {}) {
     run,
   } as unknown as NoticeIngestionService;
 
-  return { worker: new SuggestedQuestionsWorker(ingestion), ingestion, run };
+  const lock = {
+    run: jest.fn(
+      async (
+        signal: AbortSignal,
+        operation: (signal: AbortSignal) => Promise<unknown>,
+      ) => operation(signal),
+    ),
+  } as unknown as NoticeIngestionLock;
+  return {
+    worker: new SuggestedQuestionsWorker(ingestion, lock),
+    ingestion,
+    run,
+    lock,
+  };
 }
 
 describe('주기 설정', () => {
@@ -44,6 +59,93 @@ describe('주기 설정', () => {
 });
 
 describe('SuggestedQuestionsWorker', () => {
+  it('runs manually even when cron is disabled and returns the counts', async () => {
+    const f = fixture({ enabled: false });
+
+    await expect(f.worker.runOnce()).resolves.toEqual({
+      pending: 1,
+      processed: 1,
+      saved: 2,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['manual', 'cron'])(
+    'rejects a manual run while %s is running',
+    async (source) => {
+      const f = fixture();
+      let release!: () => void;
+      f.run.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                pending: 0,
+                processed: 0,
+                saved: 0,
+                skipped: 0,
+                failed: 0,
+              });
+          }),
+      );
+      const first =
+        source === 'manual' ? f.worker.runOnce() : f.worker.handleCron();
+
+      await expect(f.worker.runOnce()).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      await f.worker.handleCron();
+      expect(f.run).toHaveBeenCalledTimes(1);
+      release();
+      await first;
+      await f.worker.runOnce();
+      expect(f.run).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('propagates manual failures and allows a later retry', async () => {
+    const f = fixture();
+    f.run.mockRejectedValueOnce(new Error('Ziggle unavailable'));
+    await expect(f.worker.runOnce()).rejects.toThrow('Ziggle unavailable');
+    await expect(f.worker.runOnce()).resolves.toMatchObject({ saved: 2 });
+  });
+
+  it('reports another replica holding the lock without starting ingestion', async () => {
+    const f = fixture();
+    jest.mocked(f.lock.run).mockRejectedValue(new ConflictException());
+    await expect(f.worker.runOnce()).rejects.toBeInstanceOf(ConflictException);
+    await expect(f.worker.handleCron()).resolves.toBeUndefined();
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it('rejects manual runs after shutdown', async () => {
+    const f = fixture();
+    await f.worker.onModuleDestroy();
+    await expect(f.worker.runOnce()).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it('cancels an active manual run and finishes shutdown even when it rejects', async () => {
+    const f = fixture();
+    f.run.mockImplementationOnce(
+      (signal) =>
+        new Promise((_, reject) => {
+          signal!.addEventListener(
+            'abort',
+            () => reject(new Error('aborted')),
+            { once: true },
+          );
+        }),
+    );
+    const running = expect(f.worker.runOnce()).rejects.toThrow('aborted');
+    await expect(f.worker.onModuleDestroy()).resolves.toBeUndefined();
+    await running;
+  });
+
   it('collects when the cron fires', async () => {
     const f = fixture();
 

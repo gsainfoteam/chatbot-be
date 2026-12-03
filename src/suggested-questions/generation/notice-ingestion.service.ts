@@ -105,6 +105,7 @@ export class NoticeIngestionService {
         continue;
       }
 
+      signal?.throwIfAborted();
       await this.repo.recordNotice(notice.id);
       processed += 1;
     }

@@ -132,6 +132,7 @@ export class QuestionGenerationService {
         continue;
       }
 
+      signal?.throwIfAborted();
       const row = await this.repo.create({
         question: candidate.question,
         prompt: buildAnswerPrompt({

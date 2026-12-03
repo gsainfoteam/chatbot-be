@@ -1,6 +1,16 @@
-import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  type OnModuleDestroy,
+} from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { NoticeIngestionService } from './notice-ingestion.service';
+import {
+  NoticeIngestionService,
+  type NoticeIngestionResult,
+} from './notice-ingestion.service';
+import { NoticeIngestionLock } from './notice-ingestion-lock.service';
 
 /**
  * 실행 시각. 하루 네 번, 6시간 간격이다.
@@ -27,38 +37,30 @@ export const SUGGESTED_QUESTIONS_TIME_ZONE = 'Asia/Seoul';
 export class SuggestedQuestionsWorker implements OnModuleDestroy {
   private readonly logger = new Logger(SuggestedQuestionsWorker.name);
   private readonly abort = new AbortController();
-  private running: Promise<void> | undefined;
+  private running: Promise<NoticeIngestionResult> | undefined;
 
-  constructor(private readonly ingestion: NoticeIngestionService) {}
+  constructor(
+    private readonly ingestion: NoticeIngestionService,
+    private readonly lock: NoticeIngestionLock,
+  ) {}
 
   @Cron(SUGGESTED_QUESTIONS_CRON, { timeZone: SUGGESTED_QUESTIONS_TIME_ZONE })
   async handleCron(): Promise<void> {
     // 데코레이터는 설정과 무관하게 등록되므로 꺼져 있는지 여기서 본다.
     if (!this.ingestion.isEnabled() || this.abort.signal.aborted) return;
 
-    // 한 번이 6시간을 넘길 일은 없지만, 넘기면 겹치지 않게 건너뛴다.
-    if (this.running) {
-      this.logger.warn('이전 실행이 아직 끝나지 않아 이번 주기는 건너뜁니다');
-      return;
-    }
-
-    this.running = this.run();
     try {
-      await this.running;
-    } finally {
-      this.running = undefined;
-    }
-  }
-
-  private async run(): Promise<void> {
-    try {
-      const result = await this.ingestion.run(this.abort.signal);
+      const result = await this.runOnce();
       this.logger.log(
         `주기 작업 완료 — 공지 ${result.processed}건 처리, ` +
           `질문 ${result.saved}건 저장, 실패 ${result.failed}건`,
       );
     } catch (error) {
       if (this.abort.signal.aborted) return;
+      if (error instanceof ConflictException) {
+        this.logger.warn('이전 실행이 아직 끝나지 않아 이번 주기는 건너뜁니다');
+        return;
+      }
       // 다음 주기에 다시 돈다. 장부에 기록되지 않은 공지는 그대로 남아 있다.
       this.logger.warn(
         `주기 작업 실패, 다음 주기에 다시 시도합니다: ${error instanceof Error ? error.message : String(error)}`,
@@ -66,9 +68,27 @@ export class SuggestedQuestionsWorker implements OnModuleDestroy {
     }
   }
 
+  /** 수동 실행은 cron on/off와 무관하다. 중복 실행과 종료 처리는 공유한다. */
+  async runOnce(): Promise<NoticeIngestionResult> {
+    if (this.abort.signal.aborted) {
+      throw new ServiceUnavailableException('서버가 종료 중입니다.');
+    }
+    if (this.running) {
+      throw new ConflictException('추천 질문 생성이 이미 진행 중입니다.');
+    }
+    this.running = this.lock.run(this.abort.signal, (signal) =>
+      this.ingestion.run(signal),
+    );
+    try {
+      return await this.running;
+    } finally {
+      this.running = undefined;
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     this.abort.abort();
     // 진행 중인 지글·LLM 호출은 signal로 끊기고, 남은 DB 작업만 기다린다.
-    await this.running;
+    await this.running?.catch(() => undefined);
   }
 }

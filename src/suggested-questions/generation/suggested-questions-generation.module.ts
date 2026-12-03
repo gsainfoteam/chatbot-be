@@ -7,6 +7,7 @@ import { NoticeFeedService } from './notice-feed.service';
 import { NoticeIngestionService } from './notice-ingestion.service';
 import { QuestionGenerationService } from './question-generation.service';
 import { SuggestedQuestionsWorker } from './suggested-questions.worker';
+import { NoticeIngestionLock } from './notice-ingestion-lock.service';
 
 /**
  * 지글 공지를 모아 추천 질문을 만드는 주기 작업.
@@ -23,6 +24,7 @@ import { SuggestedQuestionsWorker } from './suggested-questions.worker';
     NoticeFeedService,
     QuestionGenerationService,
     NoticeIngestionService,
+    NoticeIngestionLock,
     SuggestedQuestionsWorker,
   ],
   exports: [NoticeIngestionService, SuggestedQuestionsWorker],

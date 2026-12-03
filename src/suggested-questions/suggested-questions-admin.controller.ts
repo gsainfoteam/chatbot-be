@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -22,6 +23,8 @@ import { SuperAdminGuard } from '../auth/guards/super-admin.guard';
 import { CurrentAdmin } from '../auth/decorators/current-admin.decorator';
 import { AdminContext } from '../auth/context/admin-context.entity';
 import { SuggestedQuestionsAdminService } from './suggested-questions-admin.service';
+import { SuggestedQuestionsWorker } from './generation/suggested-questions.worker';
+import { GenerateSuggestedQuestionsResponseDto } from './dto/generate-suggested-questions.dto';
 import {
   AdminSuggestedQuestionDto,
   AdminSuggestedQuestionsResponseDto,
@@ -35,7 +38,34 @@ import {
 @UseGuards(AdminJwtGuard, SuperAdminGuard)
 @ApiBearerAuth('bearerAuth')
 export class SuggestedQuestionsAdminController {
-  constructor(private readonly service: SuggestedQuestionsAdminService) {}
+  constructor(
+    private readonly service: SuggestedQuestionsAdminService,
+    private readonly worker: SuggestedQuestionsWorker,
+  ) {}
+
+  @Post('generate')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: '공지 기반 추천 질문 수동 생성',
+    description:
+      '요청 본문 없이 최신 공지 10건 중 미처리 공지에서 질문을 생성하고 완료 결과를 반환합니다. ' +
+      'SUGGESTED_QUESTIONS_ENABLED는 cron에만 적용되므로 꺼져 있어도 수동 실행은 가능합니다. ' +
+      '생성된 질문은 PENDING이며 승인 후 위젯에 표시됩니다. ' +
+      'LLM 호출로 수 분 걸릴 수 있습니다. 일부 공지 실패는 200 응답의 failed로 확인하세요. ' +
+      '요청 시간이 초과되어도 서버 작업은 계속될 수 있으므로 목록을 확인한 뒤 재시도하세요.',
+  })
+  @ApiResponse({ status: 200, type: GenerateSuggestedQuestionsResponseDto })
+  @ApiResponse({ status: 401, description: '인증 실패' })
+  @ApiResponse({ status: 403, description: 'SUPER_ADMIN 아님' })
+  @ApiResponse({
+    status: 409,
+    description: 'cron 또는 수동 생성이 이미 진행 중',
+  })
+  @ApiResponse({ status: 500, description: '공지 수집 또는 DB 작업 실패' })
+  @ApiResponse({ status: 503, description: '서버 종료 중' })
+  generate(): Promise<GenerateSuggestedQuestionsResponseDto> {
+    return this.worker.runOnce();
+  }
 
   @Post()
   @ApiOperation({

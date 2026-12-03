@@ -298,6 +298,71 @@ cron 또는 수동 실행이 이미 진행 중이면 `409`를 반환합니다. P
 시간 초과나 연결 종료 후에도 작업은 계속될 수 있습니다. 이때는 목록을 확인한 뒤
 재시도하세요. 이미 처리한 공지는 다시 생성하지 않습니다.
 
+### 6. 전역 관리자 권한 관리 (SUPER_ADMIN)
+
+두 API 모두 `Authorization: Bearer <관리자 토큰>`이 필요하며 현재 DB 역할이
+`SUPER_ADMIN`인 사용자만 호출할 수 있습니다. 조직의 `MANAGER/MEMBER`와는 별개입니다.
+
+**대상 목록:** `GET /api/v1/admin/users?page=1&size=20`
+
+- `page`: 1부터 시작, 기본 1 (최대 1,000,000)
+- `size`: 기본 20, 최대 100
+- `role`: 선택. `ADMIN` 또는 `SUPER_ADMIN`; 생략하면 전체
+- `search`: 선택. 이름/이메일 부분 검색, 최대 100자. 대소문자는 구분하지 않습니다.
+- 한 번 이상 로그인하여 `admins`에 등록된 사용자만 조회됩니다.
+
+```json
+{
+  "items": [{
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "idpUuid": "idp-user-identifier",
+    "email": "admin@example.com",
+    "name": "관리자",
+    "role": "ADMIN",
+    "updatedAt": "2026-12-03T05:00:00.000Z"
+  }],
+  "total": 1,
+  "page": 1,
+  "size": 20
+}
+```
+
+**권한 변경:** `PATCH /api/v1/admin/users/:adminId/role`
+
+`adminId`는 목록의 `id`입니다. `idpUuid`나 로그인 정보의 `uuid`를 넣지 않습니다.
+
+```json
+{ "role": "SUPER_ADMIN" }
+```
+
+`role`은 `ADMIN` 또는 `SUPER_ADMIN`만 가능합니다. 성공 시 `200`과 변경된 사용자
+객체(`items`의 항목과 같은 형태)를 반환합니다. 동일 역할 요청은 변경 없이 성공합니다.
+다른 `SUPER_ADMIN`이 있으면 자신도 강등할 수 있지만, 마지막 `SUPER_ADMIN` 강등은
+동시 요청에서도 차단됩니다. 권한 변경은 서버 로그에 실행자·대상·이전/새 역할을 남깁니다.
+
+| 상태 | 의미 |
+| --- | --- |
+| 400 | 잘못된 UUID, 역할, 검색 조건 또는 허용하지 않은 요청 필드 |
+| 401 | 토큰이 없거나 만료·유효하지 않음, 등록된 관리자 신원 없음 |
+| 403 | 현재 역할이 SUPER_ADMIN이 아님 |
+| 404 | 변경 대상 사용자가 없음 |
+| 409 | 마지막 SUPER_ADMIN을 ADMIN으로 강등하려는 요청 |
+
+프론트엔드는 SUPER_ADMIN에게만 사용자 관리 화면과 역할 선택 UI를 보여주고,
+변경 확인 후 PATCH를 호출하세요. 요청 중에는 중복 클릭을 막고 성공하면 목록을
+갱신합니다. 자신의 계정인지 비교할 때는 항목의 `idpUuid`와 로그인 정보의 `uuid`를
+비교합니다. 자신을 강등한 경우 목록을 다시 호출하기 전에 현재 사용자 정보를 갱신하고
+SUPER_ADMIN 전용 화면에서 이동하세요.
+
+현재 역할은 `GET /api/v1/auth/admin/verify`의 `role`을 사용합니다. JWT를 디코딩한
+값은 과거 역할일 수 있습니다. 서버는 다음 인증 요청부터 DB의 현재 역할을 적용하므로
+재로그인 없이 승격/강등이 반영됩니다. 다른 사용자가 역할을 바꿀 수도 있으므로 화면
+진입 시와 권한 관련 `403` 발생 시 현재 사용자 정보를 다시 확인하세요.
+
+통합 테스트는 `ADMIN_ROLES_TEST_DATABASE_URL`에 전용 `_test` 또는 `_tests` DB를
+지정해 `bun run test:e2e -- --runInBand test/admin-roles-database.e2e-spec.ts`로 실행합니다.
+CI에서는 기존 `GENERATION_TEST_DATABASE_URL`을 사용하며 별도 임시 스키마로 격리합니다.
+
 ## 테스트
 
 ### 유닛 테스트

@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsInt,
@@ -28,6 +29,12 @@ enum Environment {
 enum LlmProvider {
   Letsur = 'letsur',
   OpenRouter = 'openrouter',
+}
+
+enum AgentModelTier {
+  Light = 'light',
+  Normal = 'normal',
+  Heavy = 'heavy',
 }
 
 /**
@@ -146,6 +153,11 @@ export class EnvironmentVariables {
   @IsEnum(LlmProvider)
   LLM_PROVIDER?: LlmProvider;
 
+  // Applied only to GPT-6.1 Sol on either gateway. provider-default omits it.
+  @IsOptional()
+  @IsIn(['low', 'medium', 'high', 'provider-default'])
+  CHAT_REASONING_EFFORT?: string;
+
   // Letsur AI Gateway Configuration (required when LLM_PROVIDER=letsur)
   @ValidateIf(
     (o: EnvironmentVariables) =>
@@ -237,6 +249,128 @@ export class EnvironmentVariables {
   @Max(10)
   RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT?: number;
 
+  // 에이전트(ReAct) 답변 경로. 기본값은 src/chat/agent/agent.config.ts 참고.
+
+  /** 첫 검색이 비거나 약할 때 에이전트 재탐색을 쓸지. 기본 false. */
+  @IsOptional()
+  @IsBoolean()
+  @Transform(parseBooleanEnv(false))
+  AGENT_ENABLED?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  @Transform(parseBooleanEnv(false))
+  AGENT_ENFORCE_TIME_BUDGET?: boolean;
+
+  /** 에이전트 도구 호출 라운드 상한. 기본 3. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(6)
+  AGENT_MAX_ROUNDS?: number;
+
+  /** 에이전트 재탐색 전체 시간 예산(ms). 넘으면 모은 자료로 답한다. 기본 20000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  AGENT_TIME_BUDGET_MS?: number;
+
+  /** 조사 모델의 제공자별 요청 제한(ms). 기본 30000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  AGENT_LLM_TIMEOUT_MS?: number;
+
+  /** 도구를 고르는 라운드에 쓸 모델 티어. 기본 normal. */
+  @IsOptional()
+  @IsEnum(AgentModelTier)
+  AGENT_MODEL_TIER?: AgentModelTier;
+
+  // Ziggle MCP 공지 검색 (에이전트 도구). URL이 비어 있으면 공지 도구를 쓰지 않는다.
+
+  @IsOptional()
+  @IsString()
+  ZIGGLE_MCP_URL?: string;
+
+  /** Ziggle MCP `x-api-key`. Ziggle 서버가 32자 이상을 요구한다. */
+  @ValidateIf((o: EnvironmentVariables) => Boolean(o.ZIGGLE_MCP_URL))
+  @IsString()
+  @MinLength(32)
+  ZIGGLE_MCP_API_KEY?: string;
+
+  /** Ziggle MCP 연결·도구 호출 각각의 시간 상한(ms). 기본 5000. */
+  @IsOptional()
+  @IsInt()
+  @Min(500)
+  @Max(30000)
+  ZIGGLE_MCP_TIMEOUT_MS?: number;
+
+  /** 공지를 쓸 위젯 키 ID(쉼표 구분). `*`는 모든 위젯. 비우면 아무 위젯에서도 쓰지 않는다. */
+  @IsOptional()
+  @IsString()
+  ZIGGLE_NOTICE_WIDGET_KEY_IDS?: string;
+
+  /** 공지 원문 링크 앞부분. 기본 https://ziggle.gistory.me/notice/ */
+  @IsOptional()
+  @IsString()
+  ZIGGLE_NOTICE_URL_BASE?: string;
+
+  // 추천 질문 생성 주기 작업 (CHA3-21). Ziggle MCP 설정이 있어야 동작한다.
+
+  /** 주기 작업 on/off. 기본 꺼짐. 운영에서 명시적으로 켠다. */
+  @IsOptional()
+  @IsBoolean()
+  @Transform(parseBooleanEnv(false))
+  SUGGESTED_QUESTIONS_ENABLED?: boolean;
+
+  // 웹 검색 (에이전트 도구, Gemini 구글 검색 그라운딩). 실험 기능이라 기본값은 꺼짐.
+
+  @IsOptional()
+  @IsBoolean()
+  @Transform(parseBooleanEnv(false))
+  WEB_SEARCH_ENABLED?: boolean;
+
+  /** 검색 API 선택. 미설정 시 기존 Google grounding 경로를 유지한다. */
+  @IsOptional()
+  @IsIn(['google', 'responses'])
+  WEB_SEARCH_BACKEND?: string;
+
+  /** 검색 모델. Google 기본 gemini-2.5-flash, Responses 기본 gpt-5.4-mini. */
+  @IsOptional()
+  @IsString()
+  WEB_SEARCH_MODEL?: string;
+
+  /** 웹 검색 한 번의 시간 상한(ms). 기본 15000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(60000)
+  WEB_SEARCH_TIMEOUT_MS?: number;
+
+  /** 웹 검색을 쓸 위젯 키 ID(쉼표 구분). `*`는 모든 위젯. */
+  @IsOptional()
+  @IsString()
+  WEB_SEARCH_WIDGET_KEY_IDS?: string;
+
+  /** 허용 도메인(쉼표 구분). 비우면 모든 도메인을 허용한다. */
+  @IsOptional()
+  @IsString()
+  WEB_SEARCH_ALLOWED_DOMAINS?: string;
+
+  /** 학교 공식 출처로 표시할 도메인(쉼표 구분). 기본 gist.ac.kr. */
+  @IsOptional()
+  @IsString()
+  WEB_SEARCH_OFFICIAL_DOMAINS?: string;
+
+  /** 웹 검색을 켠 조사의 시간 예산(ms). 기본 35000. */
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  AGENT_WEB_TIME_BUDGET_MS?: number;
+
   // Client Domain Configuration
   @IsString()
   @IsNotEmpty()
@@ -299,6 +433,24 @@ export class EnvironmentVariables {
   @IsNumber()
   @Min(60000)
   PDF_PROCESSOR_STALE_PROCESSING_MS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1000)
+  @Max(3600000)
+  GENERATION_TIMEOUT_MS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1000)
+  @Max(31536000000)
+  GENERATION_RETENTION_MS?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1000)
+  @Max(31536000000)
+  GENERATION_EVENT_RETENTION_MS?: number;
 
   // Swagger API 문서 잠금 (둘 다 설정 시 Basic Auth 적용)
   @IsOptional()

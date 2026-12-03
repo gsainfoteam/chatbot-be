@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { llmErrorKind } from './llm-error';
+import type { LlmCallOptions } from './llm-client.interface';
 import { Logger } from '@nestjs/common';
 import type { LlmClient } from './llm-client.interface';
 import type { LlmModelType } from '../types/llm.types';
@@ -23,6 +26,7 @@ export class FallbackLlmClient implements LlmClient {
         this.fallback.callLLM(messages, fallbackModel, options),
       model,
       options,
+      'completion',
     );
   }
 
@@ -42,21 +46,70 @@ export class FallbackLlmClient implements LlmClient {
         ),
       model,
       options,
+      'stream-headers',
     );
+  }
+
+  searchWithGoogle(...args: Parameters<LlmClient['searchWithGoogle']>) {
+    // This endpoint requires Letsur/Vertex's grounding metadata, not just text.
+    return this.primary.searchWithGoogle(...args);
+  }
+
+  searchWithWeb(...args: Parameters<LlmClient['searchWithWeb']>) {
+    // Search capabilities differ across routes. Do not replay on a text-only fallback.
+    return this.primary.searchWithWeb(...args);
   }
 
   private async withFallback<T>(
     primary: () => Promise<T>,
     fallback: (model: string) => Promise<T>,
     model?: string,
-    options?: { modelType?: LlmModelType; signal?: AbortSignal },
+    options?: Pick<
+      LlmCallOptions,
+      'modelType' | 'signal' | 'timeoutMs' | 'trace'
+    >,
+    operation = 'completion',
   ): Promise<T> {
     options?.signal?.throwIfAborted();
+    const callId = randomUUID();
+    const attempt = async (
+      provider: string,
+      attemptModel: string,
+      invoke: () => Promise<T>,
+    ) => {
+      const started = performance.now();
+      let outcome = 'ok';
+      try {
+        return await invoke();
+      } catch (error) {
+        outcome = options?.signal?.aborted ? 'cancelled' : llmErrorKind(error);
+        throw error;
+      } finally {
+        this.logger.log(
+          JSON.stringify({
+            event: 'llm-attempt',
+            callId,
+            ...options?.trace,
+            operation,
+            provider,
+            model: attemptModel,
+            timeoutMs: options?.timeoutMs ?? 15000,
+            elapsedMs: Math.round(performance.now() - started),
+            outcome,
+            fallback: provider === 'openrouter',
+          }),
+        );
+      }
+    };
     try {
-      return await primary();
+      return await attempt(
+        'letsur',
+        model ?? this.primary.getModel(options?.modelType ?? 'normal'),
+        primary,
+      );
     } catch (error) {
       options?.signal?.throwIfAborted();
-      if (isCancellation(error)) throw error;
+      if (llmErrorKind(error) === 'cancelled') throw error;
       const tiers: LlmModelType[] = ['light', 'normal', 'heavy'];
       const matches = tiers.filter(
         (tier) => this.primary.getModel(tier) === model,
@@ -67,24 +120,9 @@ export class FallbackLlmClient implements LlmClient {
       this.logger.warn(
         `[LLM_FALLBACK] letsur -> openrouter (tier=${tier}, model=${fallbackModel})`,
       );
-      return fallback(fallbackModel);
+      return attempt('openrouter', fallbackModel, () =>
+        fallback(fallbackModel),
+      );
     }
   }
-}
-
-function isCancellation(error: unknown): boolean {
-  for (
-    let depth = 0;
-    error && typeof error === 'object' && depth < 5;
-    depth++
-  ) {
-    const value = error as { code?: string; name?: string; cause?: unknown };
-    if (
-      value.code === 'ERR_CANCELED' ||
-      ['AbortError', 'CanceledError'].includes(value.name ?? '')
-    )
-      return true;
-    error = value.cause;
-  }
-  return false;
 }

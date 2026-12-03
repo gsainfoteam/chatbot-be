@@ -138,12 +138,14 @@ async function bootstrap() {
       `https://${configService.get<string>('DOMAIN_NAME') ?? ''}`,
     ],
     credentials: true,
+    exposedHeaders: ['Retry-After'],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Content-Type',
       'Authorization',
       'Origin',
       'Content-Disposition',
+      'Last-Event-ID',
     ],
   });
 

@@ -25,12 +25,30 @@
 
 채팅 위젯의 **인증(Auth)** 및 **대화 내역 저장(History Storage)**을 담당하는 백엔드 API입니다.
 
+모든 위젯의 이미지 채팅 API와 자체 플랫폼의 브라우저 이력 연동은 [플랫폼 채팅 계약](docs/platform-chat-contract.md)을 참고하세요. 이미지는 별도 허용 설정 없이 지원하며, 배포 전 DB 마이그레이션과 Vision 지원 모델 설정이 필요합니다.
+
 ## Tech Stack
 
 - **Runtime**: Bun
 - **Framework**: NestJS + Fastify
 - **Database**: PostgreSQL
 - **ORM**: Drizzle ORM
+
+## Architecture
+
+요청·RAG 검색, 문서 업로드·인덱싱, CI/CD 흐름을 정리한 스택 다이어그램입니다.
+2026-11-11의 코드(`f1a8847`)와 배포 워크플로를 기준으로 작성했으며,
+실제 운영 환경에서 확인하지 못한 구성은 다이어그램에 별도로 표시했습니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture/stack-diagram-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/architecture/stack-diagram.png">
+  <img alt="chatbot-be의 요청·RAG 검색, 문서 처리, CI/CD 스택 다이어그램" src="./docs/architecture/stack-diagram.png">
+</picture>
+
+- [HTML — 테마 전환 및 분석 근거](./docs/architecture/stack-diagram.html): 다운로드 후 브라우저에서 열면 확인할 수 있습니다.
+- [라이트 PNG](./docs/architecture/stack-diagram.png)
+- [다크 PNG](./docs/architecture/stack-diagram-dark.png)
 
 ## Project setup
 
@@ -51,9 +69,11 @@ $ cp .env.example .env
 
 ## Environment Variables
 
-`LLM_PROVIDER=letsur`에서 `OPEN_ROUTER_API_KEY`도 설정하면 Letsur 호출 오류(429, 인증 오류, 서버 오류, 네트워크 오류, 타임아웃 등) 시 OpenRouter로 한 번 재시도합니다. `OPEN_ROUTER_MODEL_LIGHT`, `OPEN_ROUTER_MODEL_NORMAL`, `OPEN_ROUTER_MODEL_HEAVY`로 각 용도의 대체 모델을 지정합니다. 미설정 모델은 `OPEN_ROUTER_MODEL` 또는 기존 기본값 `openai/gpt-4o-mini`를 사용합니다.
+`LLM_PROVIDER=letsur`에서 `OPEN_ROUTER_API_KEY`도 설정하면 Letsur 호출 오류(429, 인증 오류, 서버 오류, 네트워크 오류, 타임아웃 등) 시 OpenRouter로 한 번 재시도합니다. `OPEN_ROUTER_MODEL_LIGHT`, `OPEN_ROUTER_MODEL_NORMAL`, `OPEN_ROUTER_MODEL_HEAVY`로 각 용도의 대체 모델을 지정합니다. 미설정 모델은 `OPEN_ROUTER_MODEL` 또는 기존 기본값 `openai/gpt-4o-mini`를 사용합니다. 이미지와 도구 호출을 사용하는 용도에는 해당 기능을 지원하는 모델을 설정해야 합니다.
 
-폴백은 일반 LLM 호출과 스트리밍 요청 시작 실패에 적용합니다. 취소나 이미 반환된 스트림의 중간 오류에는 재실행하지 않으며, OpenRouter도 실패하면 기존 오류 처리를 따릅니다. 각 호출은 Letsur부터 시작하고 폴백 시 `[LLM_FALLBACK]` 로그를 남깁니다. 별도 임베딩 API는 폴백 대상이 아닙니다. `OPEN_ROUTER_API_KEY`가 없으면 기존 Letsur 단독 동작을 유지하며, `LLM_PROVIDER=openrouter`는 OpenRouter만 사용합니다.
+폴백은 일반 LLM 호출과 스트리밍 요청 시작 실패에 적용합니다. 사용자 취소나 이미 반환된 스트림의 중간 오류에는 재실행하지 않으며, OpenRouter도 실패하면 기존 오류 처리를 따릅니다. 각 호출은 Letsur부터 시작하고 폴백 시 `[LLM_FALLBACK]` 로그를 남깁니다. Letsur/Vertex 전용 근거 메타데이터를 사용하는 Google 검색과 별도 임베딩 API는 이 폴백 대상이 아닙니다. `OPEN_ROUTER_API_KEY`가 없으면 기존 Letsur 단독 동작을 유지하며, `LLM_PROVIDER=openrouter`는 OpenRouter만 사용합니다.
+
+폴백 전에 고정된 대기 시간을 추가하지는 않습니다. Letsur가 429 등의 오류를 반환하면 바로 OpenRouter를 호출하고, 응답이 없으면 해당 호출의 타임아웃 이후 전환합니다. 예를 들어 15초 타임아웃이 발생한 호출의 총 소요 시간에는 Letsur 대기 15초와 OpenRouter 재시도 시간이 모두 포함됩니다.
 
 `.env` 파일에 다음 환경 변수를 설정하세요:
 
@@ -248,6 +268,101 @@ $ docker run -p 3000:3000 --env-file .env ziggle-chatbot-be
 
 자세한 API 스펙은 Swagger 문서를 참고하세요.
 
+### 5. 공지 기반 추천 질문 수동 생성 (SUPER_ADMIN)
+
+`POST /api/v1/admin/suggested-questions/generate`
+
+관리자 Bearer 토큰으로 호출하며 요청 본문은 없습니다. 최신 공지 10건 중 아직
+처리하지 않은 공지에서 질문을 만들고, 완료 후 `200`으로 결과를 반환합니다.
+`SUGGESTED_QUESTIONS_ENABLED`는 cron에만 적용되므로 꺼져 있어도 수동 실행은 가능합니다.
+Ziggle MCP와 LLM 연결 설정은 필요합니다. 생성한 질문은 `PENDING`이며 검수 후 승인해야
+위젯에 표시됩니다.
+
+```json
+{ "pending": 3, "processed": 2, "saved": 2, "skipped": 1, "failed": 1 }
+```
+
+- `pending`: 이번에 확인한 미처리 공지 수
+- `processed`: 처리 완료한 공지 수 (`skipped` 포함)
+- `saved`: 저장한 질문 수
+- `skipped`: 본문이 없어 건너뛴 공지 수
+- `failed`: 생성에 실패한 공지 수. 다음 실행의 최신 공지 범위에 있으면 재시도합니다.
+
+cron 또는 수동 실행이 이미 진행 중이면 `409`를 반환합니다. PostgreSQL 잠금을
+공유하므로 서로 다른 서버로 들어온 요청도 동시에 생성하지 않습니다.
+인증 실패는 `401`, 일반 관리자 권한은 `403`, 전체 수집·DB 실패는 `500`, 서버 종료
+중에는 `503`입니다. 일부 공지의 생성 실패는 `200`의 `failed`로 구분합니다.
+
+관리자 버튼은 요청 중 비활성화하고 완료 시 추천 질문 목록을 갱신하세요.
+응답까지 수 분 걸릴 수 있어 클라이언트와 프록시의 요청 시간 제한을 고려해야 합니다.
+시간 초과나 연결 종료 후에도 작업은 계속될 수 있습니다. 이때는 목록을 확인한 뒤
+재시도하세요. 이미 처리한 공지는 다시 생성하지 않습니다.
+
+### 6. 전역 관리자 권한 관리 (SUPER_ADMIN)
+
+두 API 모두 `Authorization: Bearer <관리자 토큰>`이 필요하며 현재 DB 역할이
+`SUPER_ADMIN`인 사용자만 호출할 수 있습니다. 조직의 `MANAGER/MEMBER`와는 별개입니다.
+
+**대상 목록:** `GET /api/v1/admin/users?page=1&size=20`
+
+- `page`: 1부터 시작, 기본 1 (최대 1,000,000)
+- `size`: 기본 20, 최대 100
+- `role`: 선택. `ADMIN` 또는 `SUPER_ADMIN`; 생략하면 전체
+- `search`: 선택. 이름/이메일 부분 검색, 최대 100자. 대소문자는 구분하지 않습니다.
+- 한 번 이상 로그인하여 `admins`에 등록된 사용자만 조회됩니다.
+
+```json
+{
+  "items": [{
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "idpUuid": "idp-user-identifier",
+    "email": "admin@example.com",
+    "name": "관리자",
+    "role": "ADMIN",
+    "updatedAt": "2026-12-03T05:00:00.000Z"
+  }],
+  "total": 1,
+  "page": 1,
+  "size": 20
+}
+```
+
+**권한 변경:** `PATCH /api/v1/admin/users/:adminId/role`
+
+`adminId`는 목록의 `id`입니다. `idpUuid`나 로그인 정보의 `uuid`를 넣지 않습니다.
+
+```json
+{ "role": "SUPER_ADMIN" }
+```
+
+`role`은 `ADMIN` 또는 `SUPER_ADMIN`만 가능합니다. 성공 시 `200`과 변경된 사용자
+객체(`items`의 항목과 같은 형태)를 반환합니다. 동일 역할 요청은 변경 없이 성공합니다.
+다른 `SUPER_ADMIN`이 있으면 자신도 강등할 수 있지만, 마지막 `SUPER_ADMIN` 강등은
+동시 요청에서도 차단됩니다. 권한 변경은 서버 로그에 실행자·대상·이전/새 역할을 남깁니다.
+
+| 상태 | 의미 |
+| --- | --- |
+| 400 | 잘못된 UUID, 역할, 검색 조건 또는 허용하지 않은 요청 필드 |
+| 401 | 토큰이 없거나 만료·유효하지 않음, 등록된 관리자 신원 없음 |
+| 403 | 현재 역할이 SUPER_ADMIN이 아님 |
+| 404 | 변경 대상 사용자가 없음 |
+| 409 | 마지막 SUPER_ADMIN을 ADMIN으로 강등하려는 요청 |
+
+프론트엔드는 SUPER_ADMIN에게만 사용자 관리 화면과 역할 선택 UI를 보여주고,
+변경 확인 후 PATCH를 호출하세요. 요청 중에는 중복 클릭을 막고 성공하면 목록을
+갱신합니다. 자신의 계정인지 비교할 때는 항목의 `idpUuid`와 로그인 정보의 `uuid`를
+비교합니다. 자신을 강등한 경우 목록을 다시 호출하기 전에 현재 사용자 정보를 갱신하고
+SUPER_ADMIN 전용 화면에서 이동하세요.
+
+현재 역할은 `GET /api/v1/auth/admin/verify`의 `role`을 사용합니다. JWT를 디코딩한
+값은 과거 역할일 수 있습니다. 서버는 다음 인증 요청부터 DB의 현재 역할을 적용하므로
+재로그인 없이 승격/강등이 반영됩니다. 다른 사용자가 역할을 바꿀 수도 있으므로 화면
+진입 시와 권한 관련 `403` 발생 시 현재 사용자 정보를 다시 확인하세요.
+
+통합 테스트는 `ADMIN_ROLES_TEST_DATABASE_URL`에 전용 `_test` 또는 `_tests` DB를
+지정해 `bun run test:e2e -- --runInBand test/admin-roles-database.e2e-spec.ts`로 실행합니다.
+CI에서는 기존 `GENERATION_TEST_DATABASE_URL`을 사용하며 별도 임시 스키마로 격리합니다.
+
 ## 테스트
 
 ### 유닛 테스트
@@ -333,11 +448,11 @@ Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
 업로드 중 API 장애로 누락된 임베딩을 같은 워커가 처리합니다.
 임베딩 작업이나 API 장애는 HTTP 서버 시작을 막지 않습니다.
 
-| 환경 변수 | 기본값 | 설명 |
-| --- | --- | --- |
-| `EMBEDDING_BACKFILL_ENABLED` | `true` | 자동 복구 활성화. 검색 설정과 독립적입니다. |
+| 환경 변수                        | 기본값   | 설명                                                        |
+| -------------------------------- | -------- | ----------------------------------------------------------- |
+| `EMBEDDING_BACKFILL_ENABLED`     | `true`   | 자동 복구 활성화. 검색 설정과 독립적입니다.                 |
 | `EMBEDDING_BACKFILL_INTERVAL_MS` | `300000` | 한 번의 작업이 끝난 뒤 다음 확인까지 대기 시간. 1초~24시간. |
-| `EMBEDDING_BACKFILL_BATCH_SIZE` | `64` | DB 조회 및 API 요청 배치 크기. 정수 1~64. |
+| `EMBEDDING_BACKFILL_BATCH_SIZE`  | `64`     | DB 조회 및 API 요청 배치 크기. 정수 1~64.                   |
 
 앱과 같은 DB 설정 및 Letsur 또는 OpenRouter의 URL/API 키 쌍을 사용합니다.
 임베딩 설정이 없거나 사용할 수 없는 URL이면 자동 워커는 비활성화됩니다.

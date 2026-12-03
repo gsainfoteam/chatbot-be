@@ -108,13 +108,17 @@ export class UsageService {
    * 채팅 스트림 완료 시 호출. 세션에서 widget_key_id와 도메인을 조회한 뒤
    * usage_daily에 오늘 날짜(UTC) 기준으로 토큰/요청 수를 누적한다.
    */
-  async recordUsage(sessionId: string, input: RecordUsageInput): Promise<void> {
+  async recordUsage(
+    sessionId: string,
+    input: RecordUsageInput,
+    executor: UsageDbExecutor = this.db,
+  ): Promise<void> {
     const { totalTokens } = input;
     if (totalTokens <= 0) {
       return;
     }
 
-    const [session] = await this.db
+    const [session] = await executor
       .select({
         widgetKeyId: sessions.widgetKeyId,
         pageUrl: sessions.pageUrl,
@@ -133,7 +137,7 @@ export class UsageService {
     const todayUtc = new Date();
     const dateStr = todayUtc.toISOString().slice(0, 10);
 
-    await this.db
+    await executor
       .insert(usageDaily)
       .values({
         widgetKeyId: session.widgetKeyId,

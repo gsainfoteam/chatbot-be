@@ -1,5 +1,8 @@
+import { isUUID } from 'class-validator';
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Inject,
   InternalServerErrorException,
@@ -13,8 +16,9 @@ import {
   messageFeedbacks,
   messages,
   sessions,
+  widgetKeys,
 } from '../../db';
-import { eq, and, lt, lte, desc, count, sql } from 'drizzle-orm';
+import { eq, and, gt, lt, lte, desc, sql } from 'drizzle-orm';
 import { UsageService, computeBadAnswerDelta } from '../../usage/usage.service';
 import {
   ChatMessageInputDto,
@@ -27,13 +31,15 @@ import {
   MessageFeedbackDto,
   MessageFeedbackInputDto,
 } from '../../common/dto/message-feedback.dto';
-import { MAX_QUESTIONS_PER_SESSION } from '../constants';
+import { CONTEXT_MESSAGE_LIMIT } from '../constants';
 import { Trace } from '@gsainfoteam/nest-observability';
 
 export interface AnswerRegenerationTarget {
   question: string;
   originalMessageId: string;
   historyBefore: Date;
+  userMetadata?: Record<string, unknown>;
+  userMessageId: string;
 }
 
 @Trace()
@@ -112,12 +118,77 @@ export class ChatService {
     return new Date(String(value));
   }
 
-  async getUserMessageCount(sessionId: string): Promise<number> {
-    const [row] = await this.db
-      .select({ count: count() })
+  /**
+   * 위젯 키에 설정된 사용자별 질문 한도(최근 windowSeconds초 동안 limit개)를 넘었으면 429를 던진다.
+   * 같은 endUserKey의 세션은 함께 세고, endUserKey가 없으면 현재 세션만 센다.
+   * tx를 넘기면 같은 사용자를 트랜잭션 잠금으로 직렬화한 뒤 세므로 동시 요청도 한도를 넘지 못한다.
+   */
+  async assertQuestionAllowed(
+    sessionId: string,
+    tx?: Parameters<Parameters<Database['transaction']>[0]>[0],
+  ): Promise<void> {
+    const db = tx ?? this.db;
+    const [session] = await db
+      .select({
+        widgetKeyId: sessions.widgetKeyId,
+        channel: sessions.channel,
+        endUserKey: sessions.endUserKey,
+        limit: widgetKeys.questionLimit,
+        windowSeconds: widgetKeys.questionLimitWindowSeconds,
+      })
+      .from(sessions)
+      .innerJoin(widgetKeys, eq(widgetKeys.id, sessions.widgetKeyId))
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (!session) throw new NotFoundException('Session not found');
+    // Browser-managed platform conversations keep their existing unlimited question policy.
+    if (session.channel === 'platform') return;
+    const { widgetKeyId, endUserKey, limit, windowSeconds } = session;
+    if (limit == null || windowSeconds == null) return;
+
+    if (tx) {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${endUserKey ?? sessionId}, 0))`,
+      );
+    }
+    // created_at은 DB 시계로 저장되므로 기간도 DB 시계로 잰다.
+    // 잠금을 기다린 뒤의 시각이어야 하므로 트랜잭션 시작 시각(localtimestamp) 대신 statement_timestamp()를 쓴다.
+    const [oldestCounted] = await db
+      .select({
+        retryAfterSeconds: sql<number>`ceil(extract(epoch from ${messages.createdAt} + make_interval(secs => ${windowSeconds}) - statement_timestamp()::timestamp))::int`,
+      })
       .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user')));
-    return Number(row?.count ?? 0);
+      .innerJoin(sessions, eq(sessions.id, messages.sessionId))
+      .where(
+        and(
+          endUserKey
+            ? and(
+                eq(sessions.widgetKeyId, widgetKeyId),
+                eq(sessions.endUserKey, endUserKey),
+              )
+            : eq(messages.sessionId, sessionId),
+          eq(messages.role, 'user'),
+          gt(
+            messages.createdAt,
+            sql`statement_timestamp()::timestamp - make_interval(secs => ${windowSeconds})`,
+          ),
+        ),
+      )
+      .orderBy(desc(messages.createdAt))
+      .offset(limit - 1)
+      .limit(1);
+    if (!oldestCounted) return;
+
+    throw new HttpException(
+      {
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        message: '질문 한도를 모두 사용했습니다. 잠시 후 다시 질문해 주세요.',
+        limit,
+        windowSeconds,
+        retryAfterSeconds: oldestCounted.retryAfterSeconds,
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 
   /**
@@ -126,12 +197,14 @@ export class ChatService {
   async getMessagesForContext(
     sessionId: string,
     beforeCreatedAt?: Date,
+    conversationId?: string,
   ): Promise<ChatMessageDto[]> {
     const result = await this.getMessages(
       sessionId,
       undefined,
-      MAX_QUESTIONS_PER_SESSION,
+      CONTEXT_MESSAGE_LIMIT,
       beforeCreatedAt,
+      conversationId ?? null,
     );
     return result.messages;
   }
@@ -141,9 +214,19 @@ export class ChatService {
     cursor?: string,
     limit: number = 20,
     beforeCreatedAt?: Date,
+    conversationId?: string | null,
   ): Promise<PaginatedMessagesDto> {
     // cursor 기반 페이징 쿼리 구성
     const conditions = [eq(messages.sessionId, sessionId)];
+    // undefined is the unfiltered history listing. null is legacy widget context;
+    // it must never absorb messages belonging to explicit browser conversations.
+    if (conversationId !== undefined) {
+      conditions.push(
+        conversationId === null
+          ? sql`${messages.metadata}->>'conversationId' IS NULL`
+          : sql`${messages.metadata}->>'conversationId' = ${conversationId}`,
+      );
+    }
 
     if (beforeCreatedAt) {
       conditions.push(lt(messages.createdAt, beforeCreatedAt));
@@ -198,10 +281,36 @@ export class ChatService {
   async createMessage(
     sessionId: string,
     dto: ChatMessageInputDto,
+    transaction?: Parameters<Parameters<Database['transaction']>[0]>[0],
   ): Promise<ChatMessageDto> {
+    const db = transaction ?? this.db;
+    const transact = <T>(
+      operation: (
+        tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+      ) => Promise<T>,
+    ) =>
+      transaction ? operation(transaction) : this.db.transaction(operation);
+    // Check the question limit and insert in one transaction so concurrent requests cannot exceed it.
+    if (dto.role === MessageRole.USER) {
+      return transact(async (tx) => {
+        await this.assertQuestionAllowed(sessionId, tx);
+        const [message] = await tx
+          .insert(messages)
+          .values({
+            sessionId,
+            role: dto.role,
+            content: dto.content,
+            metadata: dto.metadata ?? null,
+            // 한도 판정과 같은 기준으로, 잠금을 기다린 뒤의 시각에 저장한다(now()는 트랜잭션 시작 시각).
+            createdAt: sql`statement_timestamp()`,
+          })
+          .returning();
+        return this.toMessageDto(message);
+      });
+    }
     // user 메시지는 total_answers 집계 대상이 아니므로 단순 insert.
     if (dto.role !== MessageRole.ASSISTANT) {
-      const [newMessage] = await this.db
+      const [newMessage] = await db
         .insert(messages)
         .values({
           sessionId,
@@ -218,7 +327,7 @@ export class ChatService {
     // "답변이 저장됐는데 집계만 실패" 하는 상태가 남지 않도록 한다.
     // 토큰 유무와 무관하게 답변이 저장되면 total_answers는 반드시 +1 된다.
     // (답변 재생성으로 새 assistant 메시지가 생기면 이 경로로 정상 +1 된다.)
-    return this.db.transaction(async (tx) => {
+    return transact(async (tx) => {
       const [newMessage] = await tx
         .insert(messages)
         .values({
@@ -337,11 +446,18 @@ export class ChatService {
   async getAnswerRegenerationTarget(
     sessionId: string,
     messageId: string,
+    validateOriginal?: (metadata: Record<string, unknown> | null) => void,
+    transaction?: Parameters<Parameters<Database['transaction']>[0]>[0],
+    conversationId?: string,
   ): Promise<AnswerRegenerationTarget> {
-    return this.db.transaction(async (tx) => {
+    const operation = async (
+      tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+    ) => {
+      // Align raw postgres-js timestamp decoding with Drizzle's UTC mapping of
+      // timestamp-without-time-zone, including servers outside UTC.
       const target = this.firstRawRow(
         await tx.execute(sql`
-          SELECT m.id, m.role, m.created_at, m.metadata, f.rating
+          SELECT m.id, m.role, m.created_at AT TIME ZONE 'UTC' AS created_at, m.metadata, f.rating
           FROM messages m
           LEFT JOIN message_feedbacks f ON f.message_id = m.id
           WHERE m.id = ${messageId} AND m.session_id = ${sessionId}
@@ -396,13 +512,21 @@ export class ChatService {
         target.created_at ?? target.createdAt,
       );
       const [previousUserMessage] = await tx
-        .select({ content: messages.content, createdAt: messages.createdAt })
+        .select({
+          id: messages.id,
+          content: messages.content,
+          createdAt: messages.createdAt,
+          metadata: messages.metadata,
+        })
         .from(messages)
         .where(
           and(
             eq(messages.sessionId, sessionId),
             eq(messages.role, 'user'),
-            lte(messages.createdAt, targetCreatedAt),
+            typeof metadata?.userMessageId === 'string' &&
+              isUUID(metadata.userMessageId)
+              ? eq(messages.id, metadata.userMessageId)
+              : lte(messages.createdAt, targetCreatedAt),
           ),
         )
         .orderBy(desc(messages.createdAt))
@@ -411,6 +535,13 @@ export class ChatService {
       if (!previousUserMessage) {
         throw new NotFoundException('Original user question not found');
       }
+
+      const userMetadata = this.toMetadataRecord(previousUserMessage.metadata);
+      // Legacy regeneration callers omit the scope and may only claim legacy
+      // answers. Validate before consuming the one-time regeneration right.
+      if ((userMetadata?.conversationId ?? undefined) !== conversationId)
+        throw new BadRequestException('Original conversation does not match');
+      validateOriginal?.(userMetadata);
 
       await tx.execute(sql`
         UPDATE messages
@@ -423,9 +554,14 @@ export class ChatService {
 
       return {
         question: previousUserMessage.content,
+        userMessageId: previousUserMessage.id,
         originalMessageId: messageId,
         historyBefore: previousUserMessage.createdAt,
+        ...(userMetadata ? { userMetadata } : {}),
       };
-    });
+    };
+    return transaction
+      ? operation(transaction)
+      : this.db.transaction(operation);
   }
 }

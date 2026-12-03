@@ -1,12 +1,16 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Readable } from 'node:stream';
 import { of, throwError } from 'rxjs';
 import { FallbackLlmClient } from './fallback-llm.client';
 import { LetsurLlmService } from './letsur-llm.service';
 import { OpenRouterLlmService } from './open-router-llm.service';
-import type { LlmMessage } from '../types/llm.types';
+import { GistScopePolicy } from '../safety/gist-scope.policy';
+import type { LlmRequestMessage, LlmTool } from '../types/llm.types';
 
-const messages: LlmMessage[] = [{ role: 'user', content: '안녕하세요.' }];
+const messages: LlmRequestMessage[] = [
+  { role: 'user', content: '안녕하세요.' },
+];
 const response = {
   model: 'openrouter-light',
   choices: [{ message: { content: '{"allowed":true,"reason":"gist"}' } }],
@@ -36,6 +40,15 @@ function setup() {
 }
 
 describe('Letsur to OpenRouter fallback', () => {
+  it('does not replay a failed Responses search on a different provider', async () => {
+    const { client, post } = setup();
+    post.mockReturnValue(throwError(() => providerError(503)));
+    await expect(
+      client.searchWithWeb([{ role: 'user', content: '시설' }], 'gpt-5.4-mini'),
+    ).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toBe('https://letsur.example/v1/responses');
+  });
   it('keeps successful Letsur requests on Letsur', async () => {
     const { client, post } = setup();
     expect(await client.callLLM(messages)).toBe(response);
@@ -52,6 +65,16 @@ describe('Letsur to OpenRouter fallback', () => {
       const { client, post } = setup();
       post.mockReturnValueOnce(throwError(() => providerError(status)));
       const signal = new AbortController().signal;
+      const tools: LlmTool[] = [
+        {
+          type: 'function',
+          function: {
+            name: 'search',
+            description: 'search',
+            parameters: { type: 'object' },
+          },
+        },
+      ];
       await expect(
         client.callLLM(messages, client.getModel('light'), {
           modelType: 'light',
@@ -59,6 +82,9 @@ describe('Letsur to OpenRouter fallback', () => {
           max_tokens: 1000,
           timeoutMs: 30000,
           signal,
+          tools,
+          tool_choice: 'auto',
+          parallel_tool_calls: true,
         }),
       ).resolves.toBe(response);
       expect(post).toHaveBeenCalledTimes(2);
@@ -69,6 +95,9 @@ describe('Letsur to OpenRouter fallback', () => {
           messages,
           temperature: 0,
           max_tokens: 1000,
+          tools,
+          tool_choice: 'auto',
+          parallel_tool_calls: true,
         }),
         expect.objectContaining({
           headers: expect.objectContaining({
@@ -94,19 +123,41 @@ describe('Letsur to OpenRouter fallback', () => {
     },
   );
 
-  it('retries streaming requests with the heavy fallback model', async () => {
+  it('lets scope assessment succeed after the reported 429', async () => {
+    const { client, post } = setup();
+    post.mockReturnValueOnce(throwError(() => providerError(429)));
+    const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    await expect(
+      new GistScopePolicy(client).assess('안녕하세요.', [], usage),
+    ).resolves.toEqual({ allowed: true, reason: 'gist' });
+    expect(usage.total_tokens).toBe(15);
+    expect(post.mock.calls[1][1].model).toBe('openrouter-light');
+  });
+
+  it('retries image and streaming requests with the heavy fallback model', async () => {
     const { client, post } = setup();
     const stream = Readable.from(['data: [DONE]\n\n']);
     post
       .mockReturnValueOnce(throwError(() => providerError(429)))
       .mockReturnValueOnce(of({ data: stream }));
+    const imageMessages: LlmRequestMessage[] = [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: 'data:image/png;base64,AAAA' },
+          },
+        ],
+      },
+    ];
     const toolResults = [
       { tool_call_id: 'call-1', name: 'search', content: '학교 안내' },
     ];
     const signal = new AbortController().signal;
     await expect(
       client.generateFinalResponseStream(
-        messages,
+        imageMessages,
         toolResults,
         client.getModel('heavy'),
         { modelType: 'heavy', signal, max_tokens: 8000 },
@@ -116,7 +167,7 @@ describe('Letsur to OpenRouter fallback', () => {
       model: 'openrouter-heavy',
       stream: true,
       max_tokens: 8000,
-      messages: [...messages, { role: 'tool', ...toolResults[0] }],
+      messages: [...imageMessages, { role: 'tool', ...toolResults[0] }],
     });
     expect(post.mock.calls[1][2]).toMatchObject({
       responseType: 'stream',
@@ -190,5 +241,68 @@ describe('Letsur to OpenRouter fallback', () => {
     ).rejects.toThrow('stream failed');
     expect(chunks).toEqual(['partial answer']);
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not send Letsur-specific Google grounding requests to OpenRouter', async () => {
+    const { client, post } = setup();
+    post.mockReturnValueOnce(throwError(() => providerError(429)));
+    await expect(
+      client.searchWithGoogle(messages as never, 'gemini-search'),
+    ).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('provider timing diagnostics', () => {
+  it('correlates a timed-out primary and successful fallback without prompt data', async () => {
+    const log = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      const { client, post } = setup();
+      post.mockReturnValueOnce(
+        throwError(() =>
+          Object.assign(new Error('deadline'), { code: 'ECONNABORTED' }),
+        ),
+      );
+      await client.callLLM(messages, client.getModel('normal'), {
+        modelType: 'normal',
+        timeoutMs: 30000,
+        trace: { runId: 'run-1', stage: 'research-decision', round: 3 },
+      });
+      const records = log.mock.calls
+        .map(([value]) => {
+          try {
+            return JSON.parse(String(value));
+          } catch {
+            return {};
+          }
+        })
+        .filter((record) => record.event === 'llm-attempt');
+      expect(records).toHaveLength(2);
+      expect(records[0]).toMatchObject({
+        provider: 'letsur',
+        outcome: 'timeout',
+        fallback: false,
+        timeoutMs: 30000,
+        runId: 'run-1',
+        round: 3,
+      });
+      expect(records[1]).toMatchObject({
+        provider: 'openrouter',
+        outcome: 'ok',
+        fallback: true,
+        timeoutMs: 30000,
+        callId: records[0].callId,
+      });
+      expect(records.every((record) => record.elapsedMs >= 0)).toBe(true);
+      expect(JSON.stringify(records)).not.toContain('안녕하세요');
+      for (const call of post.mock.calls) {
+        expect(call[2].timeout).toBe(30000);
+        expect(call[1]).not.toHaveProperty('trace');
+      }
+    } finally {
+      log.mockRestore();
+    }
   });
 });

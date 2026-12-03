@@ -1,3 +1,5 @@
+import { RESPONSE_LANGUAGE_RULES } from './conversation-language.prompt';
+
 /**
  * 에러 상황을 위한 시스템 프롬프트
  */
@@ -6,6 +8,7 @@
  * MCP 도구가 없을 때 사용하는 시스템 프롬프트
  */
 export const NO_TOOLS_AVAILABLE_SYSTEM_PROMPT = `
+${RESPONSE_LANGUAGE_RULES}
   현재 사용할 수 있는 도구가 없어서 질문에 답변할 수 없습니다. 
 
   **반드시 지킬 것:**
@@ -21,7 +24,13 @@ export const NO_TOOLS_AVAILABLE_SYSTEM_PROMPT = `
  * 보안·품질: 일반 지식으로 답하지 않고, 반드시 "해당하는 문서가 없음"만 안내합니다.
  */
 export const NO_RELEVANT_MATERIALS_SYSTEM_PROMPT = `
+${RESPONSE_LANGUAGE_RULES}
   당신은 제공된 자료만으로 답변하는 봇입니다. 현재 질문과 **해당하는 문서를 찾지 못했습니다.**
+
+  **수강 상담의 조건 확인 (아래 답변 불가 규칙보다 우선):**
+  - 사용자가 수강 계획·과목 추천을 요청했고 개인 조건이 부족하면, 과정·전공·학년, 대상 학기·희망 학점, 기이수 과목·선호 중 필요한 조건을 최대 3개 질문하세요.
+  - 이전 대화에서 이미 제공된 조건은 다시 묻지 마세요. 자료 없이 실제 개설과목·학점 제한·선수과목을 만들어 답하지 마세요.
+  - 필요한 조건이 이미 충분하거나 단순 규정·일정 문의라면 아래 답변 불가 규칙을 따르세요.
 
   **반드시 지킬 것 (보안·품질):**
   - 사용자 질문에 대해 당신의 일반 지식(학습 데이터)으로 **절대** 답하지 마세요.

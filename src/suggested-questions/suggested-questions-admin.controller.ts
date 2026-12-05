@@ -71,7 +71,7 @@ export class SuggestedQuestionsAdminController {
   @ApiOperation({
     summary: '추천 질문 등록',
     description:
-      '질문과 프롬프트를 직접 등록합니다. 사람이 보고 넣은 것이므로 바로 승인(APPROVED) 상태가 되어 위젯 첫 화면 위 칸(source=ADMIN)에 노출됩니다. 언제까지 띄울지 expiresAt을 반드시 보내야 합니다(무기한이면 null).',
+      '질문과 프롬프트를 직접 등록합니다. 사람이 보고 넣은 것이므로 바로 승인(APPROVED) 상태가 되어 위젯 첫 화면의 무작위 추천 질문 풀에 포함됩니다. 언제까지 띄울지 expiresAt을 반드시 보내야 합니다(무기한이면 null).',
   })
   @ApiBody({ type: CreateSuggestedQuestionDto })
   @ApiResponse({ status: 201, type: AdminSuggestedQuestionDto })

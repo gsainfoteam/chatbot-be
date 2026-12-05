@@ -81,7 +81,7 @@ export class SuggestedQuestionsRepository {
   constructor(@Inject(DB_CONNECTION) private readonly db: Database) {}
 
   /**
-   * 첫 화면에 띄울 질문을 한 출처에서 무작위로 고른다.
+   * 첫 화면에 띄울 질문을 생성 방식과 출처 구분 없이 전체 풀에서 무작위로 고른다.
    *
    * - 승인(APPROVED)됐고 기한 전(또는 무기한)인 질문만. 검수 전·거절·기한 지난 질문은 보이지 않는다.
    * - 필요한 열만 select 한다. 검수 정보가 위젯 응답으로 흘러가지 않게 조회 단계에서 막는다.
@@ -89,7 +89,6 @@ export class SuggestedQuestionsRepository {
    *   활성 질문은 많아야 수십 건이라 random() 정렬 비용은 문제가 안 된다.
    */
   async pickActive(
-    source: SuggestedQuestionSource,
     limit: number,
     now: Date = new Date(),
   ): Promise<ActiveQuestionRecord[]> {
@@ -102,13 +101,7 @@ export class SuggestedQuestionsRepository {
         sourceProvider: suggestedQuestions.sourceProvider,
       })
       .from(suggestedQuestions)
-      .where(
-        and(
-          eq(suggestedQuestions.status, 'APPROVED'),
-          eq(suggestedQuestions.source, source),
-          notExpired(now),
-        ),
-      )
+      .where(and(eq(suggestedQuestions.status, 'APPROVED'), notExpired(now)))
       .orderBy(sql`random()`)
       .limit(limit);
   }

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SuggestedQuestionsRepository } from './suggested-questions.repository';
 import {
-  SUGGESTED_QUESTIONS_PER_SOURCE,
+  SUGGESTED_QUESTIONS_LIMIT,
   SuggestedQuestionDto,
 } from './dto/suggested-question.dto';
 
@@ -12,18 +12,16 @@ export class SuggestedQuestionsService {
   /**
    * 첫 화면 질문. 위젯 키와 무관하게 모든 승인 질문에서 고른다.
    *
-   * 관리자가 직접 쓴 질문(ADMIN)과 지글 공지에서 만든 질문(AI)을 각각 무작위로 2개씩
-   * 골라 관리자 질문부터 돌려준다. 요청마다 결과가 달라진다.
-   * 한쪽이 모자라면 그만큼 적게 돌려주고 다른 쪽으로 채우지 않는다. 카드 자리가
-   * 출처별로 나뉘어 있어서다.
+   * 생성 방식과 출처를 구분하지 않고 활성 질문 전체에서 최대 4개를 무작위로 고른다.
+   * 조회된 무작위 순서를 그대로 반환하며, 활성 질문이 부족하면 있는 만큼만 돌려준다.
    */
   async listForWidget(): Promise<SuggestedQuestionDto[]> {
     const now = new Date();
-    const [admin, ai] = await Promise.all([
-      this.repository.pickActive('ADMIN', SUGGESTED_QUESTIONS_PER_SOURCE, now),
-      this.repository.pickActive('AI', SUGGESTED_QUESTIONS_PER_SOURCE, now),
-    ]);
-    return [...admin, ...ai].map((row) => ({
+    const questions = await this.repository.pickActive(
+      SUGGESTED_QUESTIONS_LIMIT,
+      now,
+    );
+    return questions.map((row) => ({
       id: row.id,
       question: row.question,
       prompt: row.prompt,

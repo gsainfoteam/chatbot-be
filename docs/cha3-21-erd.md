@@ -59,7 +59,7 @@ erDiagram
 | --- | --- | --- |
 | `notice_question_ingestions_pkey` | `(notice_id)` | 같은 공지를 두 번 처리하지 않는다 |
 | `suggested_questions_normalized_question_unique` | `(normalized_question)` | 같은 질문이 두 번 등록되는 것을 막는다. 공지가 겹쳐 같은 질문이 나오면 저장을 건너뛴다 |
-| `suggested_questions_serving_idx` | `(status, source)` | 위젯 조회용. 출처별로 승인된 질문을 무작위로 고른다 |
+| `suggested_questions_serving_idx` | `(status, source)` | 위젯 조회용. 승인된 전체 활성 질문에서 출처 구분 없이 무작위로 고른다 |
 | `suggested_questions_notice_id_idx` | `(notice_id)` | 공지별 질문 조회용 |
 | `suggested_questions_question_length` (check) | `char_length(question) BETWEEN 1 AND 100` | 카드 한 줄에 들어가야 한다. LLM이 긴 질문을 뱉어도 DB에서 막힌다 |
 

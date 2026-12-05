@@ -27,11 +27,8 @@ export const SUGGESTED_QUESTION_MAX_LENGTH = 100;
 /** 프롬프트 길이 상한. 답변 지침이라 질문보다 길지만 무제한은 막는다. */
 export const SUGGESTED_QUESTION_PROMPT_MAX_LENGTH = 4000;
 
-/**
- * 위젯 첫 화면에 출처별로 띄우는 개수. 카드가 2×2라 위 2개는 관리자가 직접 쓴 질문,
- * 아래 2개는 지글 공지에서 나온 질문이다. 요청마다 각 출처에서 무작위로 고른다.
- */
-export const SUGGESTED_QUESTIONS_PER_SOURCE = 2;
+/** 위젯 첫 화면(2×2)에 띄우는 최대 개수. 전체 활성 질문에서 무작위로 고른다. */
+export const SUGGESTED_QUESTIONS_LIMIT = 4;
 
 export const SUGGESTED_QUESTION_STATUSES: SuggestedQuestionStatus[] = [
   'PENDING',
@@ -101,7 +98,7 @@ export class SuggestedQuestionDto {
 
   @ApiProperty({
     description:
-      '생성 방식. ADMIN: 관리자가 직접 쓴 질문(위 칸), AI: AI가 만든 질문(아래 칸). 실제 출처는 source를 사용합니다.',
+      '생성 방식. ADMIN: 관리자가 직접 쓴 질문, AI: AI가 만든 질문. 표시 순서와 무관하며 실제 출처는 source를 사용합니다.',
     enum: SUGGESTED_QUESTION_SOURCES,
   })
   generationSource: SuggestedQuestionSource;

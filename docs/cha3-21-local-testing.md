@@ -182,7 +182,7 @@ bun run build
 - **관리자 검수 화면과 위젯 첫 화면 카드.** 둘 다 `chatbot-fe` 작업이다. 카드에는 `question`을
   띄우고, 누르면 `prompt`를 일반 채팅 요청으로 보낸다(`null`이면 `question`). 백엔드 API는
   이 브랜치에 다 들어 있다(`suggested-questions-admin.controller.ts`, 위젯 `pickActive`).
-- 노출 순서 지정(`display_order`). 첫 화면은 우선순위나 출처별 할당 없이 전체 활성 질문에서 최대 4개를 무작위로 고른다.
+- 노출 순서 지정(`display_order`). 첫 화면은 우선순위나 출처별 할당 없이 전체 활성 질문에서 최대 3개를 무작위로 고른다.
 
 > 질문 기한(`expires_at`)은 이 브랜치에 있다. 관리자가 직접 등록하거나 승인할 때 반드시 정하고
 > (무기한이면 `null`), 기한이 지난 질문은 첫 화면에 뜨지 않는다.

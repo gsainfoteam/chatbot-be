@@ -27,8 +27,8 @@ export const SUGGESTED_QUESTION_MAX_LENGTH = 100;
 /** 프롬프트 길이 상한. 답변 지침이라 질문보다 길지만 무제한은 막는다. */
 export const SUGGESTED_QUESTION_PROMPT_MAX_LENGTH = 4000;
 
-/** 위젯 첫 화면(2×2)에 띄우는 최대 개수. 전체 활성 질문에서 무작위로 고른다. */
-export const SUGGESTED_QUESTIONS_LIMIT = 4;
+/** 위젯 첫 화면에 띄우는 최대 개수. 전체 활성 질문에서 무작위로 고른다. */
+export const SUGGESTED_QUESTIONS_LIMIT = 3;
 
 export const SUGGESTED_QUESTION_STATUSES: SuggestedQuestionStatus[] = [
   'PENDING',

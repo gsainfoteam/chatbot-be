@@ -30,14 +30,14 @@ function service(questions: ActiveQuestionRecord[]) {
 }
 
 describe('SuggestedQuestionsService', () => {
-  it('picks up to four from the entire active pool', async () => {
+  it('picks up to three from the entire active pool', async () => {
     const { service: subject, pickActive } = service([]);
 
     await subject.listForWidget();
 
-    expect(SUGGESTED_QUESTIONS_LIMIT).toBe(4);
+    expect(SUGGESTED_QUESTIONS_LIMIT).toBe(3);
     expect(pickActive).toHaveBeenCalledTimes(1);
-    expect(pickActive).toHaveBeenCalledWith(4, expect.any(Date));
+    expect(pickActive).toHaveBeenCalledWith(3, expect.any(Date));
   });
 
   it('preserves random pool order without moving admin questions first', async () => {
@@ -45,36 +45,29 @@ describe('SuggestedQuestionsService', () => {
       row('a1', 'AI'),
       row('m1', 'ADMIN'),
       row('a2', 'AI'),
-      row('a3', 'AI'),
     ]);
 
     const result = await subject.listForWidget();
 
-    expect(result.map((q) => q.id)).toEqual(['a1', 'm1', 'a2', 'a3']);
+    expect(result.map((q) => q.id)).toEqual(['a1', 'm1', 'a2']);
     expect(result.map((q) => q.generationSource)).toEqual([
       'AI',
       'ADMIN',
       'AI',
-      'AI',
     ]);
-    expect(result.map((q) => q.source)).toEqual([
-      'ziggle',
-      'etc',
-      'ziggle',
-      'ziggle',
-    ]);
+    expect(result.map((q) => q.source)).toEqual(['ziggle', 'etc', 'ziggle']);
   });
 
   it.each(['ADMIN', 'AI'] as const)(
-    'can fill all four slots with %s questions',
+    'can fill all three slots with %s questions',
     async (source) => {
       const { service: subject } = service(
-        ['1', '2', '3', '4'].map((id) => row(id, source)),
+        ['1', '2', '3'].map((id) => row(id, source)),
       );
 
       const result = await subject.listForWidget();
 
-      expect(result).toHaveLength(4);
+      expect(result).toHaveLength(3);
       expect(result.every((q) => q.generationSource === source)).toBe(true);
     },
   );

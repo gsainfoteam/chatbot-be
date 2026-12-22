@@ -1,4 +1,11 @@
-import { Module, Global, OnModuleInit, Logger } from '@nestjs/common';
+import {
+  Module,
+  Global,
+  Inject,
+  OnModuleInit,
+  OnApplicationShutdown,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   DB_CONNECTION,
@@ -41,10 +48,17 @@ import {
   ],
   exports: [DB_CONNECTION],
 })
-export class DbModule implements OnModuleInit {
+export class DbModule implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(DbModule.name);
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    @Inject(DB_CONNECTION) private readonly db: Database,
+  ) {}
+
+  async onApplicationShutdown() {
+    await this.db.$client.end();
+  }
 
   async onModuleInit() {
     // Run migrations on startup

@@ -1,4 +1,4 @@
-import postgres from 'postgres';
+import { Client } from 'pg';
 import { buildDatabaseSslOptions } from '../../db/ssl-options';
 import type { BackfillChunk, BackfillStore } from './backfill-runner';
 
@@ -8,15 +8,15 @@ const LOCK_KEY = 1701667428;
 
 export class PostgresBackfillStore implements BackfillStore {
   constructor(
-    private readonly sql: postgres.ReservedSql,
+    private readonly client: Client,
     private readonly signal: AbortSignal,
   ) {}
 
   async upperBound(): Promise<string | null> {
     this.signal.throwIfAborted();
-    const rows = await this.sql<{ id: string }[]>`
-      SELECT id FROM document_chunks ORDER BY id DESC LIMIT 1
-    `;
+    const { rows } = await this.client.query<{ id: string }>(
+      'SELECT id FROM document_chunks ORDER BY id DESC LIMIT 1',
+    );
     return rows[0]?.id ?? null;
   }
 
@@ -27,14 +27,18 @@ export class PostgresBackfillStore implements BackfillStore {
     all: boolean,
   ): Promise<BackfillChunk[]> {
     this.signal.throwIfAborted();
-    return this.sql<BackfillChunk[]>`
+    const { rows } = await this.client.query<BackfillChunk>(
+      `
       SELECT c.id, c.path, c.description, c.content, d.title AS "documentTitle"
       FROM document_chunks c JOIN documents d ON d.id = c.document_id
-      WHERE ${all ? this.sql`TRUE` : this.sql`c.embedding IS NULL`}
-        AND c.id <= ${through}::uuid
-        ${after ? this.sql`AND c.id > ${after}::uuid` : this.sql``}
-      ORDER BY c.id LIMIT ${limit}
-    `;
+      WHERE ${all ? 'TRUE' : 'c.embedding IS NULL'}
+        AND c.id <= $1::uuid
+        AND ($2::uuid IS NULL OR c.id > $2::uuid)
+      ORDER BY c.id LIMIT $3
+      `,
+      [through, after, limit],
+    );
+    return rows;
   }
 
   async saveBatch(
@@ -44,29 +48,39 @@ export class PostgresBackfillStore implements BackfillStore {
   ): Promise<number> {
     this.signal.throwIfAborted();
     // A short transaction only for writes; never hold row locks across API calls.
-    await this.sql`BEGIN`;
+    await this.client.query('BEGIN');
     try {
       let saved = 0;
       for (let i = 0; i < rows.length; i += 1) {
         this.signal.throwIfAborted();
         const row = rows[i];
-        const updated = await this.sql`
-          UPDATE document_chunks c SET embedding = ${JSON.stringify(vectors[i])}::vector
-          WHERE c.id = ${row.id}::uuid
-            AND ${all ? this.sql`TRUE` : this.sql`c.embedding IS NULL`}
-            AND c.path = ${row.path} AND c.description = ${row.description}
-            AND c.content = ${row.content}
+        const updated = await this.client.query(
+          `
+          UPDATE document_chunks c SET embedding = $1::vector
+          WHERE c.id = $2::uuid
+            AND ${all ? 'TRUE' : 'c.embedding IS NULL'}
+            AND c.path = $3 AND c.description = $4
+            AND c.content = $5
             AND EXISTS (SELECT 1 FROM documents d
-                        WHERE d.id = c.document_id AND d.title = ${row.documentTitle})
+                        WHERE d.id = c.document_id AND d.title = $6)
           RETURNING c.id
-        `;
-        saved += updated.length;
+          `,
+          [
+            JSON.stringify(vectors[i]),
+            row.id,
+            row.path,
+            row.description,
+            row.content,
+            row.documentTitle,
+          ],
+        );
+        saved += updated.rows.length;
       }
       this.signal.throwIfAborted();
-      await this.sql`COMMIT`;
+      await this.client.query('COMMIT');
       return saved;
     } catch (error) {
-      await this.sql`ROLLBACK`.catch(() => undefined);
+      await this.client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
   }
@@ -77,7 +91,7 @@ export async function withBackfillLock<T>(
     host: string;
     port: number;
     database: string;
-    username: string;
+    user: string;
     password: string;
     ssl: boolean;
   },
@@ -86,42 +100,48 @@ export async function withBackfillLock<T>(
 ): Promise<T | null> {
   const disconnected = new AbortController();
   const combined = AbortSignal.any([signal, disconnected.signal]);
-  const client = postgres({
+  const client = new Client({
     ...options,
     ssl: buildDatabaseSslOptions(options.ssl),
-    max: 1,
-    connect_timeout: 10,
-    idle_timeout: 0,
-    max_lifetime: null,
-    connection: { statement_timeout: 15000 },
-    // A lost session loses its advisory lock. Abort instead of continuing on a
-    // reconnected session without ownership, including an in-flight API call.
-    onclose: () =>
-      disconnected.abort(new Error('Backfill database session closed')),
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 15_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 60_000,
   });
-  let session: postgres.ReservedSql | undefined;
+  // A dedicated Client never reconnects. Abort any work on connection loss,
+  // including while an embedding API request is in flight.
+  const onDisconnect = () =>
+    disconnected.abort(new Error('Backfill database session closed'));
+  client.on('error', onDisconnect);
+  client.once('end', onDisconnect);
   let locked = false;
   try {
     combined.throwIfAborted();
-    session = await client.reserve();
+    await client.connect();
     combined.throwIfAborted();
-    const [row] = await session<{ acquired: boolean }[]>`
-      SELECT pg_try_advisory_lock(${LOCK_NAMESPACE}, ${LOCK_KEY}) AS acquired
-    `;
+    const {
+      rows: [row],
+    } = await client.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_lock($1, $2) AS acquired',
+      [LOCK_NAMESPACE, LOCK_KEY],
+    );
     locked = row.acquired;
     if (!locked) return null;
     return await operation(
-      new PostgresBackfillStore(session, combined),
+      new PostgresBackfillStore(client, combined),
       combined,
     );
   } finally {
     try {
-      if (locked && session && !disconnected.signal.aborted) {
-        await session`SELECT pg_advisory_unlock(${LOCK_NAMESPACE}, ${LOCK_KEY})`;
+      if (locked && !disconnected.signal.aborted) {
+        await client.query('SELECT pg_advisory_unlock($1, $2)', [
+          LOCK_NAMESPACE,
+          LOCK_KEY,
+        ]);
       }
     } finally {
-      session?.release();
-      await client.end({ timeout: 5 });
+      client.removeListener('end', onDisconnect);
+      await client.end();
     }
   }
 }

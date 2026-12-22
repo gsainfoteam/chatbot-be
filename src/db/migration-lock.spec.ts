@@ -11,7 +11,7 @@ describe('withMigrationAdvisoryLock', () => {
   it('holds the session lock for the complete migration operation', async () => {
     const events: string[] = [];
     const client: MigrationAdvisoryLockClient = {
-      unsafe: jest.fn(async (query: string) => {
+      query: jest.fn(async (query: string) => {
         if (query.includes('lock_timeout = DEFAULT')) events.push('reset');
         else if (query.includes('lock_timeout')) events.push('timeout');
         else events.push(query.includes('unlock') ? 'unlock' : 'lock');
@@ -28,7 +28,7 @@ describe('withMigrationAdvisoryLock', () => {
   it('releases the session lock when migration fails', async () => {
     const queries: string[] = [];
     const client: MigrationAdvisoryLockClient = {
-      unsafe: jest.fn(async (query: string) => {
+      query: jest.fn(async (query: string) => {
         queries.push(query);
       }),
     };
@@ -47,7 +47,7 @@ describe('withMigrationAdvisoryLock', () => {
   it('does not replace a migration failure with an unlock failure', async () => {
     const migrationError = new Error('migration failed');
     const client: MigrationAdvisoryLockClient = {
-      unsafe: jest.fn(async (query: string) => {
+      query: jest.fn(async (query: string) => {
         if (query.includes('pg_advisory_unlock')) {
           throw new Error('unlock failed');
         }
@@ -66,11 +66,11 @@ describe('withMigrationAdvisoryLock', () => {
     async (shouldFail) => {
       const release = jest.fn();
       const connection: ReservedMigrationConnection = {
-        unsafe: jest.fn(async () => undefined),
+        query: jest.fn(async () => undefined),
         release,
       };
       const client: ReservableMigrationClient = {
-        reserve: jest.fn(async () => connection),
+        connect: jest.fn(async () => connection),
         end: jest.fn(async () => undefined),
       };
       const operation = withReservedMigrationConnection(client, async () => {
@@ -88,22 +88,22 @@ describe('withMigrationAdvisoryLock', () => {
 
   it('closes the migration client when reserving a connection fails', async () => {
     const client: ReservableMigrationClient = {
-      reserve: jest.fn(async () => {
-        throw new Error('reserve failed');
+      connect: jest.fn(async () => {
+        throw new Error('connect failed');
       }),
       end: jest.fn(async () => undefined),
     };
 
     await expect(
       withReservedMigrationConnection(client, async () => undefined),
-    ).rejects.toThrow('reserve failed');
+    ).rejects.toThrow('connect failed');
     expect(client.end).toHaveBeenCalledTimes(1);
   });
 
   it('sets a finite wait timeout before acquiring the advisory lock', async () => {
     const queries: string[] = [];
     const client: MigrationAdvisoryLockClient = {
-      unsafe: jest.fn(async (query: string) => {
+      query: jest.fn(async (query: string) => {
         queries.push(query);
       }),
     };

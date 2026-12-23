@@ -10,11 +10,17 @@ const source = readFileSync(__dirname + '/benchmark-research.cjs', 'utf8');
 function load({ env = {}, dotenv = '', command = 'models', readonly = 'on' } = {}) {
   const events = [], dbOptions = [], queries = [];
   let closed = 0, fetched = 0;
-  const sql = async (parts) => {
-    queries.push(parts.join(''));
-    return parts[0].startsWith('show ') ? [{ transaction_read_only: readonly }] : [];
-  };
-  sql.end = async () => { closed++; };
+  class Pool {
+    constructor(options) { dbOptions.push(options); }
+    async query(query) {
+      queries.push(query);
+      const rows = query.startsWith('show ')
+        ? [{ transaction_read_only: readonly }]
+        : [{ route: 'research', n: 2 }];
+      return { rows };
+    }
+    async end() { closed++; }
+  }
   class ConfigService {
     constructor(values) { this.values = values; }
     get(key) { return this.values[key]; }
@@ -30,8 +36,8 @@ function load({ env = {}, dotenv = '', command = 'models', readonly = 'on' } = {
   const mocks = {
     'ts-node/register/transpile-only': {}, 'reflect-metadata': {},
     'node:fs': { readFileSync: () => dotenv }, 'node:util': { parseEnv },
-    postgres: (options) => { dbOptions.push(options); return sql; },
-    'drizzle-orm/postgres-js': {},
+    pg: { Pool },
+    'drizzle-orm/node-postgres': {},
     '@nestjs/config': { ConfigService },
     '@nestjs/common': { Logger: { overrideLogger() {} } },
     '@nestjs/axios': { HttpService: class { constructor(instance) { this.instance = instance; } } },
@@ -127,7 +133,10 @@ for (const command of ['stats', 'live']) test(`${command} refuses a writable con
   await h.main();
   assert.equal(h.process.exitCode, 1);
   assert.deepEqual(h.queries, ['show transaction_read_only']);
-  assert.equal(h.dbOptions[0].connection.default_transaction_read_only, 'on');
+  assert.equal(h.dbOptions[0].options, '-c default_transaction_read_only=on');
+  assert.equal(h.dbOptions[0].statement_timeout, 15000);
+  assert.equal(h.dbOptions[0].connectionTimeoutMillis, 10000);
+  assert.equal(h.dbOptions[0].application_name, 'chatbot-research-readonly-benchmark');
   assert.equal(h.closed(), 1);
 });
 test('stats executes only after read-only confirmation', async () => {
@@ -136,5 +145,7 @@ test('stats executes only after read-only confirmation', async () => {
   assert.equal(h.process.exitCode, undefined);
   assert.equal(h.queries.length, 2);
   assert.match(h.queries[1], /with recent/);
+  const summary = h.events.find(e => e.event === 'historical-summary');
+  assert.deepEqual(summary?.rows, [{ route: 'research', n: 2 }]);
   assert.equal(h.closed(), 1);
 });

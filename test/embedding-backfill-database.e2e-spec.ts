@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { ConfigModule } from '@nestjs/config';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { EmbeddingBackfillModule } from '../src/embedding/backfill/embedding-backfill.module';
 import { EmbeddingBackfillService } from '../src/embedding/backfill/embedding-backfill.service';
@@ -11,7 +12,9 @@ import { EmbeddingBackfillWorker } from '../src/embedding/backfill/embedding-bac
 import { runBackfill } from '../src/embedding/backfill/backfill-runner';
 import { withBackfillLock } from '../src/embedding/backfill/postgres-backfill-store';
 import { CHUNK_EMBEDDING_DIMENSIONS } from '../src/db/schema';
+import * as schema from '../src/db/schema';
 import { runMigrations } from '../src/db';
+import { DocumentsRepository } from '../src/pdf-processor/documents.repository';
 
 const describeDatabase =
   process.env.EMBEDDING_BACKFILL_TEST_DB === 'true' ? describe : describe.skip;
@@ -119,6 +122,25 @@ describeDatabase('Embedding backfill PostgreSQL integration', () => {
       runBackfill(store, embed, { ...describeOptions(), signal: s, all: true }),
     );
     expect(embed).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims queued documents through the pg query result', async () => {
+    const repo = new DocumentsRepository(drizzle(pool, { schema }));
+    try {
+      const claimed = await repo.claimQueued(1);
+      expect(claimed).toHaveLength(1);
+      expect(claimed[0]).toMatchObject({
+        id: documentId,
+        status: 'processing',
+        processingToken: expect.any(String),
+      });
+      await expect(repo.claimQueued(1)).resolves.toEqual([]);
+    } finally {
+      await pool.query(
+        "UPDATE documents SET status = 'queued', processing_token = NULL WHERE id = $1",
+        [documentId],
+      );
+    }
   });
 
   it('allows only one runner and releases ownership after an exception', async () => {

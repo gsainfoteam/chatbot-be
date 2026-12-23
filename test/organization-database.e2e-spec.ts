@@ -701,8 +701,18 @@ describeDatabase('Organization database invariants (e2e)', () => {
         role: 'ADMIN',
       },
     });
+    // Keep this membership-only scenario separate from the documents in
+    // the shared target organization seeded for the listing tests.
+    const [retainedOrganization] = await db
+      .insert(organizations)
+      .values({
+        name: `${testPrefix} retained membership`,
+        slug: `${testPrefix}-retained-membership`,
+        createdByIdpUuid: managerUuid,
+      })
+      .returning({ id: organizations.id });
     await db.insert(organizationMemberships).values({
-      organizationId: targetOrganizationId,
+      organizationId: retainedOrganization.id,
       inviteeEmail: `${testPrefix}-member@example.com`,
       memberIdpUuid: memberUuid,
       role: 'MEMBER',
@@ -718,7 +728,7 @@ describeDatabase('Organization database invariants (e2e)', () => {
         gcsPdfPath: `gs://test/${testPrefix}-older-authorized-member-document.pdf`,
         status: 'ready',
         uploadedByIdpUuid: memberUuid,
-        ownerOrganizationId: targetOrganizationId,
+        ownerOrganizationId: retainedOrganization.id,
         createdAt: new Date('2000-01-01T00:00:00.000Z'),
       })
       .returning();

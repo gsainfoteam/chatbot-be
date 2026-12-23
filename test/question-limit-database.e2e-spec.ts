@@ -179,7 +179,9 @@ describeDatabase('Per-user question limit (database e2e)', () => {
       );
       lockTaken();
       await new Promise((resolve) => setTimeout(resolve, 1500));
-      const [row] = await tx.execute<{ releasedAt: string }>(
+      const {
+        rows: [row],
+      } = await tx.execute<{ releasedAt: string }>(
         sql`SELECT clock_timestamp()::timestamp::text AS "releasedAt"`,
       );
       releasedAt = row.releasedAt;
@@ -224,21 +226,19 @@ describeDatabase('Per-user question limit (database e2e)', () => {
       [1, 2592001],
     ];
     for (const [questionLimit, questionLimitWindowSeconds] of invalidLimits) {
-      const error = await db
-        .insert(widgetKeys)
-        .values({
+      await expect(
+        db.insert(widgetKeys).values({
           name: `${prefix} invalid`,
           secretKey: `${prefix}-invalid-${questionLimit}-${questionLimitWindowSeconds}`,
           questionLimit,
           questionLimitWindowSeconds,
-        })
-        .then(
-          () => null,
-          (e: { cause?: { constraint_name?: string } }) => e,
-        );
-      expect(error?.cause?.constraint_name).toBe(
-        'widget_keys_question_limit_check',
-      );
+        }),
+      ).rejects.toMatchObject({
+        cause: {
+          code: '23514',
+          constraint: 'widget_keys_question_limit_check',
+        },
+      });
     }
   });
 });

@@ -453,7 +453,7 @@ export class ChatService {
     const operation = async (
       tx: Parameters<Parameters<Database['transaction']>[0]>[0],
     ) => {
-      // Align raw postgres-js timestamp decoding with Drizzle's UTC mapping of
+      // Align raw query timestamp decoding with Drizzle's UTC mapping of
       // timestamp-without-time-zone, including servers outside UTC.
       const target = this.firstRawRow(
         await tx.execute(sql`

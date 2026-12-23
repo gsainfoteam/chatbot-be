@@ -1,7 +1,7 @@
 import type { HttpException } from '@nestjs/common';
 import { inArray, sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import { messages, sessions, widgetKeys, type Database } from '../src/db';
 import * as schema from '../src/db/schema';
 import { MessageRole } from '../src/common/dto/chat-message-input.dto';
@@ -19,7 +19,7 @@ const describeDatabase =
 
 describeDatabase('Per-user question limit (database e2e)', () => {
   const prefix = `ql-e2e-${Date.now()}`;
-  let client: ReturnType<typeof postgres>;
+  let client: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let service: ChatService;
   let limitedKeyId: string;
@@ -34,15 +34,15 @@ describeDatabase('Per-user question limit (database e2e)', () => {
         'Question limit database E2E requires DB_NAME ending in _test',
       );
     }
-    client = postgres({
+    client = new Pool({
       host: process.env.DB_HOST ?? '127.0.0.1',
       port: Number(process.env.DB_PORT ?? 5432),
       database,
-      username: process.env.DB_USER ?? 'postgres',
+      user: process.env.DB_USER ?? 'postgres',
       password: process.env.DB_PASSWORD ?? 'postgres',
       max: 6,
       // created_at은 DB 시계로 저장되므로 비UTC 세션에서도 기간 계산이 맞는지 확인한다.
-      connection: { TimeZone: 'Asia/Seoul' },
+      options: '-c TimeZone=Asia/Seoul',
     });
     db = drizzle(client, { schema });
     service = new ChatService(db as unknown as Database, {} as UsageService);

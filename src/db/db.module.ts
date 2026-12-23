@@ -15,34 +15,27 @@ import {
   type DatabaseConnectionParams,
 } from './index';
 
+function databaseConnectionParams(
+  configService: ConfigService,
+): DatabaseConnectionParams {
+  const ssl = configService.get<boolean | string>('DB_SSL', false);
+  return {
+    host: configService.getOrThrow<string>('DB_HOST'),
+    port: configService.getOrThrow<number>('DB_PORT'),
+    user: configService.getOrThrow<string>('DB_USER'),
+    password: configService.getOrThrow<string>('DB_PASSWORD'),
+    database: configService.getOrThrow<string>('DB_NAME'),
+    sslEnabled: ssl === true || ssl === 'true',
+  };
+}
+
 @Global()
 @Module({
   providers: [
     {
       provide: DB_CONNECTION,
-      useFactory: (configService: ConfigService): Database => {
-        const host = configService.getOrThrow<string>('DB_HOST');
-        const port = configService.getOrThrow<number>('DB_PORT');
-        const user = configService.getOrThrow<string>('DB_USER');
-        const password = configService.getOrThrow<string>('DB_PASSWORD');
-        const database = configService.getOrThrow<string>('DB_NAME');
-
-        // 환경 변수는 문자열이므로 명시적으로 boolean 변환
-        const sslValue = configService.get<string>('DB_SSL', 'false');
-        const ssl = sslValue === 'true';
-
-        // 보안: connection string 대신 개별 파라미터 사용하여 GitGuardian 감지 방지
-        const params: DatabaseConnectionParams = {
-          host,
-          port,
-          user,
-          password,
-          database,
-          sslEnabled: ssl,
-        };
-
-        return createDatabaseConnection(params);
-      },
+      useFactory: (configService: ConfigService): Database =>
+        createDatabaseConnection(databaseConnectionParams(configService)),
       inject: [ConfigService],
     },
   ],
@@ -56,35 +49,18 @@ export class DbModule implements OnModuleInit, OnApplicationShutdown {
     @Inject(DB_CONNECTION) private readonly db: Database,
   ) {}
 
-  async onApplicationShutdown() {
+  async onApplicationShutdown(): Promise<void> {
     await this.db.$client.end();
   }
 
   async onModuleInit() {
     // Run migrations on startup
-    const host = this.configService.getOrThrow<string>('DB_HOST');
-    const port = this.configService.getOrThrow<number>('DB_PORT');
-    const user = this.configService.getOrThrow<string>('DB_USER');
-    const password = this.configService.getOrThrow<string>('DB_PASSWORD');
-    const database = this.configService.getOrThrow<string>('DB_NAME');
+    const params = databaseConnectionParams(this.configService);
 
-    // 환경 변수는 문자열이므로 명시적으로 boolean 변환
-    const sslValue = this.configService.get<string>('DB_SSL', 'false');
-    const ssl = sslValue === 'true';
-
-    // 보안: connection string 대신 개별 파라미터 사용하여 GitGuardian 감지 방지
-    const params: DatabaseConnectionParams = {
-      host,
-      port,
-      user,
-      password,
-      database,
-      sslEnabled: ssl,
-    };
-
-    this.logger.log(`Connecting to database at ${host}:${port}/${database}`);
-    this.logger.log(`DB_SSL env value: ${sslValue}`);
-    this.logger.log(`SSL enabled: ${ssl}`);
+    this.logger.log(
+      `Connecting to database at ${params.host}:${params.port}/${params.database}`,
+    );
+    this.logger.log(`SSL enabled: ${params.sslEnabled}`);
 
     try {
       await runMigrations(params);

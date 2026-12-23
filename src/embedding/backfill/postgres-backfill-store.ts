@@ -1,5 +1,6 @@
-import { Client } from 'pg';
+import type { Client } from 'pg';
 import { buildDatabaseSslOptions } from '../../db/ssl-options';
+import { withSessionAdvisoryLock } from '../../db/session-advisory-lock';
 import type { BackfillChunk, BackfillStore } from './backfill-runner';
 
 // Distinct from the startup migration lock. Shared by CLI and all app replicas.
@@ -98,50 +99,16 @@ export async function withBackfillLock<T>(
   signal: AbortSignal,
   operation: (store: BackfillStore, signal: AbortSignal) => Promise<T>,
 ): Promise<T | null> {
-  const disconnected = new AbortController();
-  const combined = AbortSignal.any([signal, disconnected.signal]);
-  const client = new Client({
-    ...options,
-    ssl: buildDatabaseSslOptions(options.ssl),
-    connectionTimeoutMillis: 10_000,
-    statement_timeout: 15_000,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 60_000,
-  });
-  // A dedicated Client never reconnects. Abort any work on connection loss,
-  // including while an embedding API request is in flight.
-  const onDisconnect = () =>
-    disconnected.abort(new Error('Backfill database session closed'));
-  client.on('error', onDisconnect);
-  client.once('end', onDisconnect);
-  let locked = false;
-  try {
-    combined.throwIfAborted();
-    await client.connect();
-    combined.throwIfAborted();
-    const {
-      rows: [row],
-    } = await client.query<{ acquired: boolean }>(
-      'SELECT pg_try_advisory_lock($1, $2) AS acquired',
-      [LOCK_NAMESPACE, LOCK_KEY],
-    );
-    locked = row.acquired;
-    if (!locked) return null;
-    return await operation(
-      new PostgresBackfillStore(client, combined),
-      combined,
-    );
-  } finally {
-    try {
-      if (locked && !disconnected.signal.aborted) {
-        await client.query('SELECT pg_advisory_unlock($1, $2)', [
-          LOCK_NAMESPACE,
-          LOCK_KEY,
-        ]);
-      }
-    } finally {
-      client.removeListener('end', onDisconnect);
-      await client.end();
-    }
-  }
+  const result = await withSessionAdvisoryLock(
+    { ...options, ssl: buildDatabaseSslOptions(options.ssl) },
+    {
+      namespace: LOCK_NAMESPACE,
+      key: LOCK_KEY,
+      disconnectMessage: 'Backfill database session closed',
+    },
+    signal,
+    (client, lockedSignal) =>
+      operation(new PostgresBackfillStore(client, lockedSignal), lockedSignal),
+  );
+  return result.acquired ? result.value : null;
 }

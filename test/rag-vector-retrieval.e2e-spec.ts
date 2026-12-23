@@ -1,6 +1,6 @@
-import { drizzle } from 'drizzle-orm/postgres-js';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, inArray, sql } from 'drizzle-orm';
-import postgres from 'postgres';
+import { Pool } from 'pg';
 import {
   CHUNK_EMBEDDING_DIMENSIONS,
   documentChunks,
@@ -32,7 +32,7 @@ const describeDatabase =
 
 describeDatabase('Vector retrieval (e2e)', () => {
   const testPrefix = `rag-e2e-${Date.now()}`;
-  let client: ReturnType<typeof postgres>;
+  let client: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let repo: RetrievalRepository;
   let organizationId: string;
@@ -61,11 +61,11 @@ describeDatabase('Vector retrieval (e2e)', () => {
     if (!database.endsWith('_test')) {
       throw new Error('Vector retrieval E2E requires DB_NAME ending in _test');
     }
-    client = postgres({
+    client = new Pool({
       host: process.env.DB_HOST ?? '127.0.0.1',
       port: Number(process.env.DB_PORT ?? 5432),
       database,
-      username: process.env.DB_USER ?? 'postgres',
+      user: process.env.DB_USER ?? 'postgres',
       password: process.env.DB_PASSWORD ?? 'postgres',
       max: 5,
     });
@@ -262,10 +262,10 @@ describeDatabase('Vector retrieval (e2e)', () => {
     const plan = await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const distance = halfvecCosineDistance(vec(1));
-      const rows = await tx.execute(
+      const { rows } = await tx.execute(
         sql`EXPLAIN SELECT ${documentChunks.id} FROM ${documentChunks} ORDER BY ${distance} LIMIT 5`,
       );
-      return (rows as unknown as Array<Record<string, string>>)
+      return rows
         .map((row) => Object.values(row).join(' '))
         .join('\n');
     });

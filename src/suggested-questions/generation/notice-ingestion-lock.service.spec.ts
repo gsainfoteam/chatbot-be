@@ -1,25 +1,18 @@
 import { ConflictException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import postgres from 'postgres';
+import { EventEmitter } from 'node:events';
+import { Client } from 'pg';
 import { NoticeIngestionLock } from './notice-ingestion-lock.service';
 
-jest.mock('postgres', () => ({ __esModule: true, default: jest.fn() }));
+jest.mock('pg', () => ({ Client: jest.fn() }));
 
 function fixture(acquired = true) {
-  const session = Object.assign(jest.fn().mockResolvedValue([{ acquired }]), {
-    release: jest.fn(),
-  });
-  const client = {
-    reserve: jest.fn().mockResolvedValue(session),
+  const client = Object.assign(new EventEmitter(), {
+    query: jest.fn().mockResolvedValue({ rows: [{ acquired }] }),
+    connect: jest.fn().mockResolvedValue(undefined),
     end: jest.fn().mockResolvedValue(undefined),
-  };
-  let disconnect!: () => void;
-  jest.mocked(postgres).mockImplementation(((options: {
-    onclose: () => void;
-  }) => {
-    disconnect = options.onclose;
-    return client;
-  }) as never);
+  });
+  jest.mocked(Client).mockImplementation(() => client as unknown as Client);
   const config = new ConfigService({
     DB_HOST: 'localhost',
     DB_PORT: 5432,
@@ -30,25 +23,24 @@ function fixture(acquired = true) {
   });
   return {
     lock: new NoticeIngestionLock(config),
-    session,
     client,
-    disconnect: () => disconnect(),
+    disconnect: () => client.emit('error', new Error('connection lost')),
   };
 }
 
 describe('NoticeIngestionLock', () => {
   afterEach(() => jest.clearAllMocks());
 
-  it('releases the reserved lock and connection after success', async () => {
+  it('releases the session advisory lock and connection after success', async () => {
     const f = fixture();
     await expect(
       f.lock.run(new AbortController().signal, async () => 42),
     ).resolves.toBe(42);
-    expect(f.session.mock.calls[0][0].join('')).toContain(
+    expect(f.client.query.mock.calls[0][0]).toContain(
       'pg_try_advisory_lock',
     );
-    expect(f.session.mock.calls[1][0].join('')).toContain('pg_advisory_unlock');
-    expect(f.session.release).toHaveBeenCalledTimes(1);
+    expect(f.client.query.mock.calls[1][0]).toContain('pg_advisory_unlock');
+    expect(f.client.connect).toHaveBeenCalledTimes(1);
     expect(f.client.end).toHaveBeenCalledTimes(1);
   });
 
@@ -59,8 +51,7 @@ describe('NoticeIngestionLock', () => {
       f.lock.run(new AbortController().signal, operation),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(operation).not.toHaveBeenCalled();
-    expect(f.session).toHaveBeenCalledTimes(1);
-    expect(f.session.release).toHaveBeenCalledTimes(1);
+    expect(f.client.query).toHaveBeenCalledTimes(1);
     expect(f.client.end).toHaveBeenCalledTimes(1);
   });
 
@@ -71,8 +62,7 @@ describe('NoticeIngestionLock', () => {
         throw new Error('failed');
       }),
     ).rejects.toThrow('failed');
-    expect(f.session).toHaveBeenCalledTimes(2);
-    expect(f.session.release).toHaveBeenCalledTimes(1);
+    expect(f.client.query).toHaveBeenCalledTimes(2);
     expect(f.client.end).toHaveBeenCalledTimes(1);
   });
 
@@ -86,13 +76,13 @@ describe('NoticeIngestionLock', () => {
         return 42;
       }),
     ).rejects.toThrow('lock session closed');
-    expect(f.session).toHaveBeenCalledTimes(1);
+    expect(f.client.query).toHaveBeenCalledTimes(1);
     expect(f.client.end).toHaveBeenCalledTimes(1);
   });
 
-  it('closes the client if reserving a session fails', async () => {
+  it('closes the client if connecting fails', async () => {
     const f = fixture();
-    f.client.reserve.mockRejectedValueOnce(new Error('DB unavailable'));
+    f.client.connect.mockRejectedValueOnce(new Error('DB unavailable'));
     await expect(
       f.lock.run(new AbortController().signal, jest.fn()),
     ).rejects.toThrow('DB unavailable');
@@ -101,13 +91,12 @@ describe('NoticeIngestionLock', () => {
 
   it('closes the connection even when unlocking fails', async () => {
     const f = fixture();
-    f.session
-      .mockResolvedValueOnce([{ acquired: true }])
+    f.client.query
+      .mockResolvedValueOnce({ rows: [{ acquired: true }] })
       .mockRejectedValueOnce(new Error('unlock failed'));
     await expect(
       f.lock.run(new AbortController().signal, async () => 42),
     ).rejects.toThrow('unlock failed');
-    expect(f.session.release).toHaveBeenCalledTimes(1);
     expect(f.client.end).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,6 @@
 import { inArray, sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import {
   messageFeedbacks,
   messages,
@@ -29,7 +29,7 @@ describeDatabase('Monthly report queries (database e2e)', () => {
   const prefix = `report-e2e-${Date.now()}`;
   const october = { start: '2026-10-01', end: '2026-11-01' };
   const november = { start: '2026-11-01', end: '2026-12-01' };
-  let client: ReturnType<typeof postgres>;
+  let client: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let repo: ReportsRepository;
   let keyA: string;
@@ -41,15 +41,15 @@ describeDatabase('Monthly report queries (database e2e)', () => {
     if (!database.endsWith('_test')) {
       throw new Error('Report database E2E requires DB_NAME ending in _test');
     }
-    client = postgres({
+    client = new Pool({
       host: process.env.DB_HOST ?? '127.0.0.1',
       port: Number(process.env.DB_PORT ?? 5432),
       database,
-      username: process.env.DB_USER ?? 'postgres',
+      user: process.env.DB_USER ?? 'postgres',
       password: process.env.DB_PASSWORD ?? 'postgres',
       max: 3,
       // created_at은 DB 시계로 저장되므로 비UTC 세션에서도 KST 월 경계가 맞는지 확인한다.
-      connection: { TimeZone: 'Asia/Seoul' },
+      options: '-c TimeZone=Asia/Seoul',
     });
     db = drizzle(client, { schema });
     repo = new ReportsRepository(db as unknown as Database);

@@ -14,6 +14,7 @@ await (async () => {
           'http://localhost:4318/v1/traces',
         apiUrl,
         ignorePatterns: ['/health', '/metrics'],
+        pgTableMetrics: true,
       });
     }
   } catch (error) {

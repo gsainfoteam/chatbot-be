@@ -107,18 +107,15 @@ export class DocumentsRepository {
     if (limit < 1) return [];
 
     return this.db.transaction(async (tx) => {
-      const selected = await tx.execute(
+      const { rows } = await tx.execute(
         sql`SELECT id FROM documents
             WHERE status = 'queued' AND is_active = true
             ORDER BY created_at ASC
             LIMIT ${limit}
             FOR UPDATE SKIP LOCKED`,
       );
-      const rawRows = Array.isArray(selected)
-        ? selected
-        : ((selected as { rows?: { id: string }[] }).rows ?? []);
-      const ids = rawRows
-        .map((r) => (r as { id: string }).id)
+      const ids = rows
+        .map((row) => row.id)
         .filter((id): id is string => typeof id === 'string');
       if (ids.length === 0) return [];
 

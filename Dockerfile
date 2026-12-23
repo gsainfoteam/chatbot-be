@@ -1,8 +1,10 @@
-# Bun을 사용하는 Dockerfile
-FROM oven/bun:1.4.4 AS base
+# Bun installs dependencies; Node runs the NestJS app and Jest.
+FROM oven/bun:1.4.4 AS bun-runtime
+FROM node:22.23.4-bookworm-slim AS base
+COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 COPY scripts/check-brotli-runtime.cjs scripts/check-brotli-runtime.cjs
-# Check both Bun and the node fallback used by start:prod before installing packages.
+# Check both Bun and the Node runtime before installing packages.
 RUN bun scripts/check-brotli-runtime.cjs && node scripts/check-brotli-runtime.cjs
 
 # 의존성 설치 단계 (postinstall에서 patch-package가 patches/ 적용)
@@ -22,7 +24,8 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc cd /temp/prod && bun instal
 FROM base AS build
 COPY --from=install /temp/dev/node_modules node_modules
 COPY . .
-RUN bun run build
+# Windows checkouts may use CRLF, but Linux requires LF for shell scripts.
+RUN sed -i 's/\r$//' scripts/start.sh scripts/migrate.sh && bun run build
 
 # 프로덕션 단계
 FROM base AS release

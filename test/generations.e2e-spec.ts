@@ -8,8 +8,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import multipart from '@fastify/multipart';
-import postgres from 'postgres';
-import { drizzle } from 'drizzle-orm/postgres-js';
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -49,8 +49,8 @@ const root = '/api/v1/widget/generations';
 
 suite('durable generations with PostgreSQL and two instances', () => {
   const queries: string[] = [];
-  let client: ReturnType<typeof postgres>,
-    admin: ReturnType<typeof postgres>,
+  let client: Pool,
+    admin: Pool,
     db: Database;
   let appA: NestFastifyApplication, appB: NestFastifyApplication;
   let repoA: GenerationRepository, repoB: GenerationRepository;
@@ -175,12 +175,12 @@ suite('durable generations with PostgreSQL and two instances', () => {
     return result;
   }
   beforeAll(async () => {
-    admin = postgres(url!, { max: 1, onnotice: () => {} });
-    await admin.unsafe(`create schema "${testSchema}"`);
-    client = postgres(url!, {
+    admin = new Pool({ connectionString: url!, max: 1 });
+    await admin.query(`create schema "${testSchema}"`);
+    client = new Pool({
+      connectionString: url!,
       max: 10,
-      connection: { search_path: testSchema },
-      debug: (_connection, query) => queries.push(query),
+      options: `-c search_path=${testSchema}`,
     });
     const migrations = readdirSync('drizzle')
       .filter((f) =>
@@ -190,13 +190,20 @@ suite('durable generations with PostgreSQL and two instances', () => {
       )
       .sort();
     for (const name of migrations)
-      await client.unsafe(
+      await client.query(
         readFileSync('drizzle/' + name, 'utf8').replaceAll(
           '"public".',
           `"${testSchema}".`,
         ),
       );
-    db = drizzle(client, { schema });
+    db = drizzle(client, {
+      schema,
+      logger: {
+        logQuery: (query) => {
+          queries.push(query);
+        },
+      },
+    });
     boot = jest
       .spyOn(GenerationWorker.prototype, 'onApplicationBootstrap')
       .mockImplementation(() => {});
@@ -228,13 +235,13 @@ suite('durable generations with PostgreSQL and two instances', () => {
       rmSync(browserDirectory, { recursive: true, force: true });
     await client?.end();
     if (admin) {
-      await admin.unsafe(`drop schema "${testSchema}" cascade`);
+      await admin.query(`drop schema "${testSchema}" cascade`);
       await admin.end();
     }
   });
   beforeEach(async () => {
     queries.length = 0;
-    await client.unsafe(
+    await client.query(
       'truncate chat_generation_events, chat_generation_inputs, chat_generations, message_feedbacks, messages, sessions, usage_daily, widget_keys cascade',
     );
     const [key] = await db

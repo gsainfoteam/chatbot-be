@@ -5,9 +5,9 @@ import {
 } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { and, eq, inArray } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import type { FastifyRequest } from 'fastify';
-import postgres from 'postgres';
+import { Pool } from 'pg';
 import { AdminContext } from '../src/auth/context/admin-context.entity';
 import { AdminJwtGuard } from '../src/auth/guards/admin-jwt.guard';
 import {
@@ -62,7 +62,7 @@ describeDatabase('Organization database invariants (e2e)', () => {
   const collisionAdminBUuid = `${testPrefix}-collision-b`;
   const listingSourceManagerUuid = `${testPrefix}-listing-source-manager`;
   const listingMultiManagerUuid = `${testPrefix}-listing-multi-manager`;
-  let client: ReturnType<typeof postgres>;
+  let client: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let repo: OrganizationsRepository;
   let access: OrganizationAccessService;
@@ -81,11 +81,11 @@ describeDatabase('Organization database invariants (e2e)', () => {
         'Organization database E2E requires DB_NAME ending in _test',
       );
     }
-    client = postgres({
+    client = new Pool({
       host: process.env.DB_HOST ?? '127.0.0.1',
       port: Number(process.env.DB_PORT ?? 5432),
       database,
-      username: process.env.DB_USER ?? 'postgres',
+      user: process.env.DB_USER ?? 'postgres',
       password: process.env.DB_PASSWORD ?? 'postgres',
       max: 5,
     });
@@ -701,8 +701,18 @@ describeDatabase('Organization database invariants (e2e)', () => {
         role: 'ADMIN',
       },
     });
+    // Keep this membership-only scenario separate from the documents in
+    // the shared target organization seeded for the listing tests.
+    const [retainedOrganization] = await db
+      .insert(organizations)
+      .values({
+        name: `${testPrefix} retained membership`,
+        slug: `${testPrefix}-retained-membership`,
+        createdByIdpUuid: managerUuid,
+      })
+      .returning({ id: organizations.id });
     await db.insert(organizationMemberships).values({
-      organizationId: targetOrganizationId,
+      organizationId: retainedOrganization.id,
       inviteeEmail: `${testPrefix}-member@example.com`,
       memberIdpUuid: memberUuid,
       role: 'MEMBER',
@@ -718,7 +728,7 @@ describeDatabase('Organization database invariants (e2e)', () => {
         gcsPdfPath: `gs://test/${testPrefix}-older-authorized-member-document.pdf`,
         status: 'ready',
         uploadedByIdpUuid: memberUuid,
-        ownerOrganizationId: targetOrganizationId,
+        ownerOrganizationId: retainedOrganization.id,
         createdAt: new Date('2000-01-01T00:00:00.000Z'),
       })
       .returning();

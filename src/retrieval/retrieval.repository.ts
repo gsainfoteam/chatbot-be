@@ -26,6 +26,7 @@ export type ReadyDocumentWithChunks = {
   resourceName: string;
   summary: string | null;
   sourceType: DocumentSourceType;
+  gcsPdfPath: string | null;
   chunks: Array<{
     path: string;
     description: string;
@@ -72,6 +73,21 @@ export function halfvecCosineDistance(embedding: number[]): SQL<number> {
 export class RetrievalRepository {
   constructor(@Inject(DB_CONNECTION) private readonly db: Database) {}
 
+  /** Old citations trimmed the stem. Keep both matches if the key is ambiguous. */
+  async findPdfCandidatesByTrimmedName(stem: string) {
+    return this.db
+      .select({ gcsPdfPath: documents.gcsPdfPath })
+      .from(documents)
+      .where(
+        and(
+          searchableDocumentCondition(),
+          eq(documents.sourceType, 'pdf'),
+          sql`btrim(${documents.resourceName}) = ${stem}`,
+        ),
+      )
+      .limit(2);
+  }
+
   /**
    * Ready + active + not-expired documents that have at least one chunk.
    */
@@ -83,6 +99,7 @@ export class RetrievalRepository {
         resourceName: documents.resourceName,
         summary: documents.summary,
         sourceType: documents.sourceType,
+        gcsPdfPath: documents.gcsPdfPath,
         chunkId: documentChunks.id,
         chunkPath: documentChunks.path,
         chunkDescription: documentChunks.description,
@@ -109,6 +126,7 @@ export class RetrievalRepository {
           resourceName: row.resourceName,
           summary: row.summary,
           sourceType: row.sourceType,
+          gcsPdfPath: row.gcsPdfPath,
           chunks: [],
         };
         byId.set(row.documentId, doc);

@@ -267,6 +267,7 @@ describe('ChatOrchestrationService', () => {
           path: '학사편람.pdf',
           description: '학사 안내',
           sourceType,
+          pdfObjectPath: sourceType === 'pdf' ? '학사편람.pdf' : null,
           chunks: [
             { path: '학사편람/졸업요건', description: '졸업요건' },
             { path: '학사편람/수강신청', description: '수강신청' },

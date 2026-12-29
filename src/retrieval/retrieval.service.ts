@@ -8,6 +8,11 @@ import type {
 import type { DenseHit } from './rank-fusion';
 import { Trace } from '@gsainfoteam/nest-observability';
 
+// GCS paths are raw object names. URL parsing or trimming changes valid keys.
+function pdfObjectPath(gsPath: string | null): string | null {
+  return gsPath?.match(/^gs:\/\/[^/]+\/(.+\.pdf)$/i)?.[1] ?? null;
+}
+
 @Trace()
 @Injectable()
 export class RetrievalService {
@@ -24,6 +29,18 @@ export class RetrievalService {
   private readonly logger = new Logger(RetrievalService.name);
 
   constructor(private readonly retrievalRepo: RetrievalRepository) {}
+
+  /** Only repair a legacy link if the exact stem was trimmed and there is one owner. */
+  async resolveLegacyPdfPath(path: string): Promise<string | null> {
+    if (!/^[^/]+\.pdf$/.test(path)) return null;
+    const stem = path.slice(0, -4);
+    if (!stem || stem.trim() !== stem) return null;
+    const matches =
+      await this.retrievalRepo.findPdfCandidatesByTrimmedName(stem);
+    if (matches.length !== 1) return null;
+    const key = pdfObjectPath(matches[0].gcsPdfPath);
+    return key && key !== path && key.slice(0, -4).trim() === stem ? key : null;
+  }
 
   /**
    * Build the catalog shape previously provided by MCP list_resources (new format).
@@ -57,7 +74,11 @@ export class RetrievalService {
       texts: [JSON.stringify(payload)],
       resourceLinks: [],
       embeddedResources: [],
-      resources,
+      // Keep storage metadata out of the LLM catalog and the public response.
+      resources: resources.map((resource, i) => ({
+        ...resource,
+        pdfObjectPath: pdfObjectPath(docs[i].gcsPdfPath),
+      })),
       chunks,
       total: resources.length,
     };
@@ -78,7 +99,7 @@ export class RetrievalService {
    */
   async getContentsByPaths(paths: string[]): Promise<ChunkContentHit[]> {
     const normalized = paths
-      .map((p) => this.stripKnownExtension(p))
+      .map((p) => RetrievalService.stripKnownExtension(p))
       .filter((p) => p.length > 0);
     if (normalized.length === 0) return [];
 
@@ -97,7 +118,7 @@ export class RetrievalService {
     return hits;
   }
 
-  private stripKnownExtension(path: string): string {
+  static stripKnownExtension(path: string): string {
     if (!path.includes('.')) return path;
     const lastDot = path.lastIndexOf('.');
     const extension = path.substring(lastDot + 1).toLowerCase();

@@ -175,19 +175,10 @@ export class ChatOrchestrationService {
       usage,
       options,
     );
-    const resources: ResourceInfo[] = [];
-    const seen = new Set<string>(
-      (catalog.resources ?? [])
-        .filter((r) => r.sourceType === 'text')
-        .map((r) => r.path),
+    const resources = this.resourceContentService.pdfResources(
+      result.usedResources,
+      catalog,
     );
-    for (const resource of result.usedResources) {
-      this.resourceContentService.appendFePdfResourceEntryFromUsed(
-        resources,
-        seen,
-        resource,
-      );
-    }
     return { ...result, resources };
   }
 
@@ -507,20 +498,10 @@ export class ChatOrchestrationService {
       },
     ];
 
-    const allResources: ResourceInfo[] = [];
-    // 텍스트 지식 문서는 원본 PDF가 없으므로 이미 본 경로로 취급해 FE 참조 목록에서 제외한다.
-    const seenFePdfPaths = new Set<string>(
-      (listResult.resources ?? [])
-        .filter((resource) => resource.sourceType === 'text')
-        .map((resource) => resource.path),
+    const allResources = this.resourceContentService.pdfResources(
+      relevantResult.usedResources,
+      listResult,
     );
-    for (const r of relevantResult.usedResources) {
-      this.resourceContentService.appendFePdfResourceEntryFromUsed(
-        allResources,
-        seenFePdfPaths,
-        r,
-      );
-    }
 
     const t0 = Date.now();
     this.logger.debug('Generating final response with tool results...');

@@ -10,6 +10,7 @@ describe('RetrievalService', () => {
           id: 'd1',
           title: '학사편람',
           resourceName: '학사편람',
+          gcsPdfPath: 'gs://test/학사편람.pdf',
           summary: '학사 안내',
           sourceType: 'pdf' as const,
           chunks: [
@@ -32,6 +33,7 @@ describe('RetrievalService', () => {
     expect(catalog.resources).toEqual([
       {
         path: '학사편람.pdf',
+        pdfObjectPath: '학사편람.pdf',
         description: '학사 안내',
         sourceType: 'pdf',
         chunks: [{ path: '학사편람/졸업요건', description: '졸업' }],
@@ -42,6 +44,38 @@ describe('RetrievalService', () => {
     ]);
     expect(catalog.total).toBe(1);
   });
+
+  it.each([
+    [[], null],
+    [['안내.pdf'], null],
+    [['안내 .pdf'], '안내 .pdf'],
+    [['다른문서 .pdf'], null],
+    [['안내 .pdf', '안내.pdf'], null],
+    [['안내 .pdf', ' 안내.pdf'], null],
+  ] as [string[], string | null][])(
+    'resolves only an unambiguous trimmed citation (%j)',
+    async (keys, expected) => {
+      const repo = {
+        findPdfCandidatesByTrimmedName: jest.fn(async (stem: string) => {
+          expect(stem).toBe('안내');
+          return keys.map((key) => ({ gcsPdfPath: 'gs://test/' + key }));
+        }),
+      };
+      const service = new RetrievalService(
+        repo as unknown as RetrievalRepository,
+      );
+      await expect(service.resolveLegacyPdfPath('안내.pdf')).resolves.toBe(
+        expected,
+      );
+      await expect(
+        service.resolveLegacyPdfPath('폴더/안내.pdf'),
+      ).resolves.toBeNull();
+      await expect(
+        service.resolveLegacyPdfPath('안내 .pdf'),
+      ).resolves.toBeNull();
+      expect(repo.findPdfCandidatesByTrimmedName).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('loads contents by path and strips .md for lookup', async () => {
     const repo = {

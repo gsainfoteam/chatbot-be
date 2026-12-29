@@ -28,7 +28,9 @@ export function generationSources(
     }
     if (
       !path ||
-      /[\\?#]/.test(path) ||
+      // Encoded ? and # are filename characters; raw delimiters are not.
+      /[?#]/.test(resource.url) ||
+      path.includes('\\') ||
       [...path].some((c) => c.charCodeAt(0) < 32) ||
       path.startsWith('/') ||
       /^[a-z][a-z\d+.-]*:/i.test(path) ||

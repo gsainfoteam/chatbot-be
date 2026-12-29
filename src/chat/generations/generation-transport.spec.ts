@@ -145,6 +145,29 @@ describe('durable generation provider consumption', () => {
       expect(observed).toHaveBeenCalledWith(usage);
     },
   );
+  it('keeps space and NBSP object keys distinct while filtering personal information', () => {
+    const keys = ['안내 .pdf', '안내\u00a0.pdf'];
+    const resources = [
+      ...keys,
+      '연락처 010-1234-5678.pdf',
+      '연락처\u00a0０１０-１２３４-５６７８.pdf',
+      '안내\u200b.pdf',
+      '．．/안내.pdf',
+    ].map((path) => ({
+      path,
+      formats: ['pdf'],
+      url: encodeURIComponent(path),
+    }));
+
+    const sources = generationSources(resources, []);
+    expect(sources.map(({ id, url }) => ({ id, url }))).toEqual(
+      keys.map((key) => ({
+        id: encodeURIComponent(key),
+        url: '/api/v1/widget/messages/resources/' + encodeURIComponent(key),
+      })),
+    );
+  });
+
   it('creates directly usable resource links and rejects traversal/external injection', () => {
     const result = generationSources(
       [

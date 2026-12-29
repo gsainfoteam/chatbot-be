@@ -8,7 +8,12 @@ export type AgentDocument = {
   sourceUrls?: string[];
 };
 
-export type UsedResource = { path: string; formats: string[] };
+export type UsedResource = {
+  path: string;
+  formats: string[];
+  /** 본문 조회 시점의 원본 경로. null은 원본 없음, 생략은 카탈로그로 확인할 참조. */
+  pdfObjectPath?: string | null;
+};
 
 /** 내부 문서가 아닌 출처. FE `resources`(리소스 센터 PDF)와 섞지 않고 따로 보낸다. */
 export type ExternalSource = {

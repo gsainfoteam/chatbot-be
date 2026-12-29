@@ -20,12 +20,19 @@ import {
 import type { Database, DocumentSourceType } from '../db';
 import type { DenseHit } from './rank-fusion';
 
+// ECMAScript WhiteSpace and LineTerminator, as removed by String.prototype.trim().
+// PostgreSQL btrim(text) with no second argument only removes U+0020.
+const LEGACY_TRIM_CHARS =
+  '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007' +
+  '\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
 export type ReadyDocumentWithChunks = {
   id: string;
   title: string;
   resourceName: string;
   summary: string | null;
   sourceType: DocumentSourceType;
+  gcsPdfPath: string | null;
   chunks: Array<{
     path: string;
     description: string;
@@ -72,6 +79,21 @@ export function halfvecCosineDistance(embedding: number[]): SQL<number> {
 export class RetrievalRepository {
   constructor(@Inject(DB_CONNECTION) private readonly db: Database) {}
 
+  /** Old citations trimmed the stem. Keep both matches if the key is ambiguous. */
+  async findPdfCandidatesByTrimmedName(stem: string) {
+    return this.db
+      .select({ gcsPdfPath: documents.gcsPdfPath })
+      .from(documents)
+      .where(
+        and(
+          searchableDocumentCondition(),
+          eq(documents.sourceType, 'pdf'),
+          sql`btrim(${documents.resourceName}, ${LEGACY_TRIM_CHARS}) = ${stem}`,
+        ),
+      )
+      .limit(2);
+  }
+
   /**
    * Ready + active + not-expired documents that have at least one chunk.
    */
@@ -83,6 +105,7 @@ export class RetrievalRepository {
         resourceName: documents.resourceName,
         summary: documents.summary,
         sourceType: documents.sourceType,
+        gcsPdfPath: documents.gcsPdfPath,
         chunkId: documentChunks.id,
         chunkPath: documentChunks.path,
         chunkDescription: documentChunks.description,
@@ -109,6 +132,7 @@ export class RetrievalRepository {
           resourceName: row.resourceName,
           summary: row.summary,
           sourceType: row.sourceType,
+          gcsPdfPath: row.gcsPdfPath,
           chunks: [],
         };
         byId.set(row.documentId, doc);
@@ -171,9 +195,7 @@ export class RetrievalRepository {
     }));
   }
 
-  async findChunkContentsByPaths(
-    paths: string[],
-  ): Promise<Array<{ path: string; content: string }>> {
+  async findChunkContentsByPaths(paths: string[]) {
     if (paths.length === 0) return [];
 
     const uniquePaths = [...new Set(paths)];
@@ -181,6 +203,8 @@ export class RetrievalRepository {
       .select({
         path: documentChunks.path,
         content: documentChunks.content,
+        sourceType: documents.sourceType,
+        gcsPdfPath: documents.gcsPdfPath,
       })
       .from(documentChunks)
       .innerJoin(documents, eq(documentChunks.documentId, documents.id))

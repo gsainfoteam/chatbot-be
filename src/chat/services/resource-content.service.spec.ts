@@ -19,21 +19,40 @@ describe('ResourceContentService', () => {
       {} as never,
       createDisabledVectorSelection() as never,
     );
-    const out: Array<{ path: string; formats: string[]; url: string }> = [];
-    const seen = new Set<string>();
-
-    service.appendFePdfResourceEntryFromUsed(out, seen, {
-      path: '학사편람/졸업요건.md',
-      formats: ['md'],
-    });
-    service.appendFePdfResourceEntryFromUsed(out, seen, {
-      path: '학사편람/세부/표.png',
-      formats: ['png'],
-    });
-    service.appendFePdfResourceEntryFromUsed(out, seen, {
-      path: '학사편람.pdf',
-      formats: ['pdf'],
-    });
+    const out = service.pdfResources(
+      [
+        { path: '학사편람/졸업요건.md', formats: ['md'] },
+        { path: '학사편람/세부/표.png', formats: ['png'] },
+        { path: '학사편람.pdf', formats: ['pdf'] },
+        { path: '미등록.pdf', formats: ['pdf'] },
+        { path: '텍스트/세부', formats: ['md'] },
+        { path: '원본없음/세부', formats: ['md'] },
+      ],
+      {
+        resources: [
+          {
+            path: '학사편람.pdf',
+            description: '안내',
+            sourceType: 'pdf',
+            pdfObjectPath: '학사편람.pdf',
+            chunks: [],
+          },
+          {
+            path: '텍스트.pdf',
+            description: '텍스트',
+            sourceType: 'text',
+            chunks: [],
+          },
+          {
+            path: '원본없음.pdf',
+            description: '안내',
+            sourceType: 'pdf',
+            pdfObjectPath: null,
+            chunks: [],
+          },
+        ],
+      },
+    );
 
     expect(out).toEqual([
       {

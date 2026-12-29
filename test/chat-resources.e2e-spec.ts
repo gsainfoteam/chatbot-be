@@ -82,6 +82,7 @@ describe('Widget resource links (e2e)', () => {
   it.each([
     ['(학사) 수강신청 재수강 절차 .pdf', '수강신청/절차-및-재수강', ''],
     ['수강신청 절차.pdf', '절차', ''],
+    ['안내\u00a0.pdf', '절차', ''],
     ['한글+안내 (50%) %20 %2F & #?.pdf', '학사/1.2', '보관함/'],
   ])(
     'preserves the exact original key for %s',

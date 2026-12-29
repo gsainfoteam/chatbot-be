@@ -26,16 +26,19 @@ export function generationSources(
     } catch {
       continue;
     }
+    // maskPersonalInfo applies NFKC. Validate in that form, but keep the
+    // original object key for the URL: NBSP and space are distinct in GCS.
+    const normalizedPath = path.normalize('NFKC');
     if (
-      !path ||
+      !normalizedPath ||
       // Encoded ? and # are filename characters; raw delimiters are not.
       /[?#]/.test(resource.url) ||
-      path.includes('\\') ||
-      [...path].some((c) => c.charCodeAt(0) < 32) ||
-      path.startsWith('/') ||
-      /^[a-z][a-z\d+.-]*:/i.test(path) ||
-      path.split('/').some((s) => s === '.' || s === '..') ||
-      maskPersonalInfo(path) !== path
+      normalizedPath.includes('\\') ||
+      [...normalizedPath].some((c) => c.charCodeAt(0) < 32) ||
+      normalizedPath.startsWith('/') ||
+      /^[a-z][a-z\d+.-]*:/i.test(normalizedPath) ||
+      normalizedPath.split('/').some((s) => s === '.' || s === '..') ||
+      maskPersonalInfo(path) !== normalizedPath
     )
       continue;
     result.push({

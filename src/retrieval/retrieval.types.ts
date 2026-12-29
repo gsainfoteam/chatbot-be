@@ -25,4 +25,5 @@ export type ListResourcesResult = {
 export type ChunkContentHit = {
   path: string;
   content: string;
+  pdfObjectPath: string | null;
 };

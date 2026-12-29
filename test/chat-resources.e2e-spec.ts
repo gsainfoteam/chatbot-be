@@ -99,7 +99,12 @@ describe('Widget resource links (e2e)', () => {
         },
       ]);
       repo.findChunkContentsByPaths.mockResolvedValue([
-        { path: chunk, content: '수강신청 절차' },
+        {
+          path: chunk,
+          content: '수강신청 절차',
+          sourceType: 'pdf',
+          gcsPdfPath: 'gs://test/' + key,
+        },
       ]);
       const content = new ResourceContentService(
         retrieval,
@@ -138,6 +143,55 @@ describe('Widget resource links (e2e)', () => {
       );
     },
   );
+
+  it('uses the chunk owner when a new PDF is ready after the catalog snapshot', async () => {
+    repo.listReadyWithChunks.mockResolvedValue([
+      {
+        resourceName: '기존',
+        title: '기존',
+        sourceType: 'pdf',
+        gcsPdfPath: 'gs://test/기존.pdf',
+        chunks: [{ path: '기존/내용', description: '내용' }],
+      },
+    ]);
+    const catalog = await retrieval.listCatalog();
+    repo.findChunkContentsByPaths.mockResolvedValue([
+      {
+        path: '신규/내용',
+        content: '새 안내',
+        sourceType: 'pdf',
+        gcsPdfPath: 'gs://test/신규 .pdf',
+      },
+      {
+        path: '기존/내용',
+        content: '변경된 텍스트',
+        sourceType: 'text',
+        gcsPdfPath: null,
+      },
+    ]);
+    const content = new ResourceContentService(
+      retrieval,
+      {} as never,
+      {
+        selectRelevantChunkPaths: async () => ({
+          rootPaths: [],
+          detailPaths: ['신규/내용', '기존/내용'],
+        }),
+      } as never,
+    );
+    const selected = await content.fetchRelevantResourceContents(
+      '안내',
+      catalog,
+    );
+    expect(selected.content).toContain('새 안내');
+    expect(content.pdfResources(selected.usedResources, catalog)).toEqual([
+      {
+        path: '신규 .pdf',
+        formats: ['pdf'],
+        url: encodeURIComponent('신규 .pdf'),
+      },
+    ]);
+  });
 
   it('recovers the previously published trimmed link only after a real 404', async () => {
     const stem = '(학사) 수강신청 재수강 절차';

@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AxiosError } from 'axios';
-import { delay, NEVER, of, throwError } from 'rxjs';
+import { delay, mergeMap, NEVER, of, throwError, timer } from 'rxjs';
 import { McpResourceService } from './mcp-resource.service';
 
 const pdf = Buffer.from('%PDF-1.3\n');
@@ -77,6 +77,54 @@ describe('McpResourceService', () => {
     expect(get.mock.calls[1][0]).toBe(
       'https://resources.example/resource/' + encodeURIComponent('안내 .pdf'),
     );
+  });
+
+  it.each([
+    [503, 404, ['안내.pdf', '안내.pdf', '안내 .pdf']],
+    [404, 503, ['안내.pdf', '안내 .pdf', '안내 .pdf']],
+  ] as [number, number, string[]][])(
+    'recovers from HTTP %i then %i regardless of order',
+    async (first, second, paths) => {
+      const { service, get, resolveLegacyPdfPath } = setup();
+      resolveLegacyPdfPath.mockResolvedValue('안내 .pdf');
+      get
+        .mockReturnValueOnce(failure(first))
+        .mockReturnValueOnce(failure(second));
+      await expect(service.getResource('안내.pdf')).resolves.toMatchObject({
+        content: pdf,
+      });
+      expect(get.mock.calls.map(([url]) => url)).toEqual(
+        paths.map(
+          (path) =>
+            'https://resources.example/resource/' + encodeURIComponent(path),
+        ),
+      );
+      expect(resolveLegacyPdfPath).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('shares a deadline across retries, lookup and the corrected path', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, get, resolveLegacyPdfPath } = setup();
+      get
+        .mockReturnValueOnce(NEVER)
+        .mockReturnValueOnce(timer(11_000).pipe(mergeMap(() => failure(404))))
+        .mockReturnValue(NEVER);
+      resolveLegacyPdfPath.mockImplementation(
+        () =>
+          new Promise((resolve) => setTimeout(() => resolve('안내 .pdf'), 500)),
+      );
+      const result = expect(
+        service.getResource('안내.pdf'),
+      ).rejects.toBeInstanceOf(GatewayTimeoutException);
+      await jest.advanceTimersByTimeAsync(21_000);
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(get.mock.calls[2][1]).toMatchObject({ timeout: 1_500 });
+      await result;
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it.each(['ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT'])(

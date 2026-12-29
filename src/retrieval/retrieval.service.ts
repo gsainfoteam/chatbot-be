@@ -10,7 +10,7 @@ import { Trace } from '@gsainfoteam/nest-observability';
 
 // GCS paths are raw object names. URL parsing or trimming changes valid keys.
 function pdfObjectPath(gsPath: string | null): string | null {
-  return gsPath?.match(/^gs:\/\/[^/]+\/(.+\.pdf)$/i)?.[1] ?? null;
+  return gsPath?.match(/^gs:\/\/[^/]+\/([^\r\n]+\.pdf)$/i)?.[1] ?? null;
 }
 
 @Trace()
@@ -104,16 +104,21 @@ export class RetrievalService {
     if (normalized.length === 0) return [];
 
     const rows = await this.retrievalRepo.findChunkContentsByPaths(normalized);
-    const byPath = new Map(rows.map((r) => [r.path, r.content]));
+    const byPath = new Map(rows.map((r) => [r.path, r]));
 
     const hits: ChunkContentHit[] = [];
     for (const path of normalized) {
-      const content = byPath.get(path);
-      if (content == null) {
+      const row = byPath.get(path);
+      if (row?.content == null) {
         this.logger.warn(`Chunk content not found for path=${path}`);
         continue;
       }
-      hits.push({ path, content });
+      hits.push({
+        path,
+        content: row.content,
+        pdfObjectPath:
+          row.sourceType === 'pdf' ? pdfObjectPath(row.gcsPdfPath) : null,
+      });
     }
     return hits;
   }

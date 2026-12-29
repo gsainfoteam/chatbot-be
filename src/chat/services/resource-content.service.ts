@@ -6,6 +6,7 @@ import type {
 import { RetrievalService } from '../../retrieval/retrieval.service';
 import { ResourceSelectionService } from './resource-selection.service';
 import { VectorChunkSelectionService } from './vector-chunk-selection.service';
+import type { UsedResource } from '../agent/agent.types';
 import type { LlmUsage } from '../types/llm.types';
 import { Trace } from '@gsainfoteam/nest-observability';
 import {
@@ -26,7 +27,7 @@ export interface ResourceInfo {
 export interface RelevantResourceContents {
   /** 답변 LLM에 넘길 본문. documents를 `formatRelevantDocument`로 이어 붙인 것 */
   content: string;
-  usedResources: Array<{ path: string; formats: string[] }>;
+  usedResources: UsedResource[];
   /** 선별된 chunk 본문. 여러 번 검색한 결과를 경로 기준으로 합칠 때 쓴다. */
   documents: Array<{ path: string; content: string }>;
   /** 선별된 chunk가 참조하는 쪽 이미지. 답변이 끝난 뒤 내용을 보고 고른다. */
@@ -61,7 +62,7 @@ export class ResourceContentService {
     private readonly vectorChunkSelectionService: VectorChunkSelectionService,
   ) {}
 
-  /** Resolve chunks through their owning catalog document, never a trimmed filename. */
+  /** The chunk owner can change between catalog and content queries. */
   pdfResources(
     used: RelevantResourceContents['usedResources'],
     catalog: Pick<ListResourcesResult, 'resources'>,
@@ -77,9 +78,12 @@ export class ResourceContentService {
     }
 
     const paths = new Set<string>();
-    for (const { path, formats } of used) {
+    for (const { path, formats, pdfObjectPath } of used) {
       if (!formats.some((f) => ['md', 'pdf', 'png'].includes(f))) continue;
-      const key = owners.get(path) ?? owners.get(path.split('/')[0]);
+      const key =
+        pdfObjectPath === undefined
+          ? (owners.get(path) ?? owners.get(path.split('/')[0]))
+          : pdfObjectPath;
       if (key) paths.add(key);
     }
     return [...paths].map((path) => ({
@@ -289,20 +293,11 @@ export class ResourceContentService {
 
     t0 = Date.now();
     const hits = await this.retrievalService.getContentsByPaths(chunkPaths);
-    const contentByPath = new Map(hits.map((h) => [h.path, h.content]));
-    const documentCandidates = chunkPaths
-      .map((chunkPath) => {
-        const content = contentByPath.get(
-          RetrievalService.stripKnownExtension(chunkPath),
-        );
-        if (!content) return null;
-        const title = chunkPath.split('/').pop() || chunkPath || '문서';
-        return { title, content, path: chunkPath };
-      })
-      .filter(
-        (r): r is { title: string; content: string; path: string } =>
-          r !== null,
-      );
+    const byPath = new Map(hits.map((hit) => [hit.path, hit]));
+    const documentCandidates = chunkPaths.flatMap((path) => {
+      const hit = byPath.get(RetrievalService.stripKnownExtension(path));
+      return hit?.content ? [{ ...hit, path }] : [];
+    });
     this.logger.log(
       `[PERF] getContentsByPaths(신 형식, ${chunkPaths.length}개): ${Date.now() - t0}ms`,
     );
@@ -322,11 +317,15 @@ export class ResourceContentService {
     );
 
     const contents: string[] = [];
-    const mdUsed: Array<{ path: string; formats: string[] }> = [];
+    const mdUsed: UsedResource[] = [];
 
     for (const doc of documentCandidates) {
       contents.push(formatRelevantDocument(doc.content));
-      mdUsed.push({ path: doc.path, formats: ['md'] });
+      mdUsed.push({
+        path: doc.path,
+        formats: ['md'],
+        pdfObjectPath: doc.pdfObjectPath,
+      });
     }
 
     const selectedPaths = documentCandidates.map((doc) => doc.path);

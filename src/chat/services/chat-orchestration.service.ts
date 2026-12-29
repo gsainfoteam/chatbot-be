@@ -84,7 +84,7 @@ interface ProcessUserQuestionStreamOptions {
 /** 답변 근거로 모은 자료 */
 type GatheredContent = {
   content: string;
-  usedResources: Array<{ path: string; formats: string[] }>;
+  usedResources: RelevantResourceContents['usedResources'];
   /** 답변 근거 chunk가 참조하는 쪽 이미지 */
   pageImages: PageImageCandidate[];
   /** 공지처럼 리소스 센터 밖의 출처 */

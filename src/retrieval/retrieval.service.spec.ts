@@ -52,6 +52,9 @@ describe('RetrievalService', () => {
     [['다른문서 .pdf'], null],
     [['안내 .pdf', '안내.pdf'], null],
     [['안내 .pdf', ' 안내.pdf'], null],
+    [['안내 .pdf', '안내\u00a0.pdf'], null],
+    [['안내\u00a0.pdf'], '안내\u00a0.pdf'],
+    [['안내\u2028.pdf'], '안내\u2028.pdf'],
   ] as [string[], string | null][])(
     'resolves only an unambiguous trimmed citation (%j)',
     async (keys, expected) => {
@@ -82,7 +85,14 @@ describe('RetrievalService', () => {
       listReadyWithChunks: jest.fn(),
       findChunkContentsByPaths: jest.fn(async (paths: string[]) => {
         expect(paths).toEqual(['학사편람/졸업요건']);
-        return [{ path: '학사편람/졸업요건', content: '졸업 본문' }];
+        return [
+          {
+            path: '학사편람/졸업요건',
+            content: '졸업 본문',
+            sourceType: 'pdf',
+            gcsPdfPath: 'gs://test/학사편람 .pdf',
+          },
+        ];
       }),
     };
 
@@ -90,7 +100,13 @@ describe('RetrievalService', () => {
       repo as unknown as RetrievalRepository,
     );
     const hits = await service.getContentsByPaths(['학사편람/졸업요건.md']);
-    expect(hits).toEqual([{ path: '학사편람/졸업요건', content: '졸업 본문' }]);
+    expect(hits).toEqual([
+      {
+        path: '학사편람/졸업요건',
+        content: '졸업 본문',
+        pdfObjectPath: '학사편람 .pdf',
+      },
+    ]);
   });
 
   it('preserves dotted path segments that are not known extensions', async () => {

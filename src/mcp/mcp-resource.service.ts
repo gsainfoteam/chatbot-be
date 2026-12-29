@@ -15,8 +15,10 @@ import { RetrievalService } from '../retrieval/retrieval.service';
 // Leave room for the client to receive the body within its 30s deadline.
 // RxJS bounds the entire buffered request, including DNS and slow transfers.
 const FIRST_ATTEMPT_MS = 8_000;
-const SECOND_ATTEMPT_MS = 12_000;
+const FOLLOWUP_ATTEMPT_MS = 12_000;
 const LEGACY_LOOKUP_MS = 1_000;
+const TOTAL_BUDGET_MS =
+  FIRST_ATTEMPT_MS + FOLLOWUP_ATTEMPT_MS + LEGACY_LOOKUP_MS;
 const TRANSIENT_NETWORK_ERRORS = new Set(['ECONNRESET', 'EAI_AGAIN', 'EPIPE']);
 
 @Trace()
@@ -39,10 +41,21 @@ export class McpResourceService {
     content: Buffer | string;
     mimeType?: string;
   }> {
+    const deadline = Date.now() + TOTAL_BUDGET_MS;
     let path = resourcePath;
+    let retried = false;
+    let legacyLookupUsed = false;
     for (let attempt = 1; ; attempt++) {
       const started = Date.now();
-      const limit = attempt === 1 ? FIRST_ATTEMPT_MS : SECOND_ATTEMPT_MS;
+      const limit = Math.min(
+        attempt === 1 ? FIRST_ATTEMPT_MS : FOLLOWUP_ATTEMPT_MS,
+        deadline - started,
+      );
+      if (limit <= 0) {
+        throw new GatewayTimeoutException(
+          `Request timeout while fetching resource: ${resourcePath}`,
+        );
+      }
       const url = `${this.resourceApiBaseUrl}/resource/${encodeURIComponent(path)}`;
       try {
         const response = await firstValueFrom(
@@ -83,8 +96,13 @@ export class McpResourceService {
         if (status === 404) {
           // Never retry a missing key. Older saved answers may refer to a
           // different key because the filename stem used to be trimmed.
-          if (attempt === 1 && path.endsWith('.pdf')) {
-            const original = await this.legacyPdfPath(path);
+          const remaining = deadline - Date.now();
+          if (!legacyLookupUsed && path.endsWith('.pdf') && remaining > 0) {
+            legacyLookupUsed = true;
+            const original = await this.legacyPdfPath(
+              path,
+              Math.min(LEGACY_LOOKUP_MS, remaining),
+            );
             if (original) {
               path = original;
               continue;
@@ -93,12 +111,13 @@ export class McpResourceService {
           throw new NotFoundException(`Resource not found: ${resourcePath}`);
         }
         if (
-          attempt === 1 &&
+          !retried &&
           (timedOut ||
             status === 502 ||
             status === 503 ||
             TRANSIENT_NETWORK_ERRORS.has(code ?? ''))
         ) {
+          retried = true;
           continue;
         }
         if (timedOut) {
@@ -113,12 +132,13 @@ export class McpResourceService {
     }
   }
 
-  private async legacyPdfPath(path: string): Promise<string | null> {
+  private async legacyPdfPath(
+    path: string,
+    limit: number,
+  ): Promise<string | null> {
     try {
       return await firstValueFrom(
-        from(this.retrieval.resolveLegacyPdfPath(path)).pipe(
-          timeout(LEGACY_LOOKUP_MS),
-        ),
+        from(this.retrieval.resolveLegacyPdfPath(path)).pipe(timeout(limit)),
       );
     } catch {
       this.logger.warn(

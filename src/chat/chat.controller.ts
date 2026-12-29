@@ -383,8 +383,8 @@ export class ChatController {
     @Param('*') resourcePath: string,
     @Res() reply: FastifyReply,
   ): Promise<void> {
-    const decodedPath = decodeURIComponent(resourcePath);
-    const resource = await this.mcpResourceService.getResource(decodedPath);
+    // Fastify already decoded the wildcard. A literal %20 is part of the object key.
+    const resource = await this.mcpResourceService.getResource(resourcePath);
 
     // Content-Type 설정
     if (resource.mimeType) {
@@ -400,7 +400,7 @@ export class ChatController {
       resource.mimeType?.includes('pdf') ||
       resource.mimeType?.includes('image')
     ) {
-      const filename = decodedPath.split('/').pop() || 'resource';
+      const filename = resourcePath.split('/').pop() || 'resource';
       (
         reply as FastifyReply & {
           header: (key: string, value: string) => FastifyReply;

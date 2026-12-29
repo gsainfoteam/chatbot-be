@@ -8,6 +8,7 @@ import {
   organizations,
   type Database,
 } from '../src/db';
+import { RetrievalService } from '../src/retrieval/retrieval.service';
 import * as schema from '../src/db/schema';
 import {
   halfvecCosineDistance,
@@ -101,6 +102,16 @@ describeDatabase('Vector retrieval (e2e)', () => {
       documentIds[key] = document.id;
       return document.id;
     };
+
+    for (const [key, suffix] of [
+      ['space', ' '],
+      ['nbsp', '\u00a0'],
+    ]) {
+      const name = `${testPrefix} 안내${suffix}`;
+      await makeDocument(key, name, '동일한 레거시 링크', {
+        gcsPdfPath: `gs://${testPrefix}/${name}.pdf`,
+      });
+    }
 
     // 과목코드가 제목에 있는 문서 vs 의미상 가깝지만 코드가 없는 문서
     const courseId = await makeDocument(
@@ -235,6 +246,14 @@ describeDatabase('Vector retrieval (e2e)', () => {
         .where(eq(organizations.id, organizationId));
     }
     await client?.end();
+  });
+
+  it('does not repair an ambiguous legacy link shared by space and NBSP', async () => {
+    const stem = `${testPrefix} 안내`;
+    expect(await repo.findPdfCandidatesByTrimmedName(stem)).toHaveLength(2);
+    await expect(
+      new RetrievalService(repo).resolveLegacyPdfPath(stem + '.pdf'),
+    ).resolves.toBeNull();
   });
 
   it('excludes expired, inactive and still-processing documents', async () => {

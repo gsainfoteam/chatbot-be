@@ -6,6 +6,7 @@ import type {
 import { RetrievalService } from '../../retrieval/retrieval.service';
 import { ResourceSelectionService } from './resource-selection.service';
 import { VectorChunkSelectionService } from './vector-chunk-selection.service';
+import type { UsedResource } from '../agent/agent.types';
 import type { LlmUsage } from '../types/llm.types';
 import { Trace } from '@gsainfoteam/nest-observability';
 import {
@@ -26,7 +27,7 @@ export interface ResourceInfo {
 export interface RelevantResourceContents {
   /** 답변 LLM에 넘길 본문. documents를 `formatRelevantDocument`로 이어 붙인 것 */
   content: string;
-  usedResources: Array<{ path: string; formats: string[] }>;
+  usedResources: UsedResource[];
   /** 선별된 chunk 본문. 여러 번 검색한 결과를 경로 기준으로 합칠 때 쓴다. */
   documents: Array<{ path: string; content: string }>;
   /** 선별된 chunk가 참조하는 쪽 이미지. 답변이 끝난 뒤 내용을 보고 고른다. */
@@ -61,54 +62,35 @@ export class ResourceContentService {
     private readonly vectorChunkSelectionService: VectorChunkSelectionService,
   ) {}
 
-  private normalizeResourcePath(path: string): string {
-    // 확장자가 있으면 제거 (MCP 서버가 자동으로 찾음)
-    if (path.includes('.')) {
-      const lastDotIndex = path.lastIndexOf('.');
-      // 마지막 점 이후가 확장자인 경우 (예: .md, .pdf)
-      const extension = path.substring(lastDotIndex + 1);
-      if (extension.length <= 5 && /^[a-z0-9]+$/i.test(extension)) {
-        return path.substring(0, lastDotIndex);
-      }
+  /** The chunk owner can change between catalog and content queries. */
+  pdfResources(
+    used: RelevantResourceContents['usedResources'],
+    catalog: Pick<ListResourcesResult, 'resources'>,
+  ): ResourceInfo[] {
+    const owners = new Map<string, string>();
+    for (const doc of catalog.resources ?? []) {
+      if (doc.sourceType !== 'pdf') continue;
+      const key = doc.pdfObjectPath;
+      if (!key) continue;
+      owners.set(doc.path, key);
+      owners.set(doc.path.replace(/\.pdf$/i, ''), key);
+      for (const chunk of doc.chunks) owners.set(chunk.path, key);
     }
-    return path;
-  }
 
-  /**
-   * FE·리소스 API용 PDF 경로: 하위 chunk/이미지 경로가 아니라 상위 묶음 PDF 한 개
-   * 예: `에어컨+…/세부/파일.png` → `에어컨+….pdf` (첫 `/` 앞 세그먼트 + `.pdf`)
-   */
-  private normalizeTopLevelPdfPathForFe(resourcePath: string): string {
-    const first = resourcePath.split('/')[0]?.trim() || resourcePath;
-    const base = first.replace(/\.(pdf|png|md|jpe?g|gif|webp)$/i, '');
-    return `${base}.pdf`;
-  }
-
-  /**
-   * SSE·메타데이터용 참조 문서: **PDF 번들만** (마크다운 chunk 경로는 상위 세그먼트 + `.pdf`로 변환).
-   * 예: `2026년+학사편람/…/졸업요건.md` → `2026년+학사편람.pdf`
-   */
-  appendFePdfResourceEntryFromUsed(
-    out: ResourceInfo[],
-    seenPdfPaths: Set<string>,
-    r: { path: string; formats: string[] },
-  ): void {
-    if (!r.path || !r.formats?.length) return;
-    const contributes =
-      r.formats.includes('md') ||
-      r.formats.includes('pdf') ||
-      r.formats.includes('png');
-    if (!contributes) return;
-
-    const pathForFe = this.normalizeTopLevelPdfPathForFe(r.path);
-    if (seenPdfPaths.has(pathForFe)) return;
-    seenPdfPaths.add(pathForFe);
-
-    out.push({
-      path: pathForFe,
+    const paths = new Set<string>();
+    for (const { path, formats, pdfObjectPath } of used) {
+      if (!formats.some((f) => ['md', 'pdf', 'png'].includes(f))) continue;
+      const key =
+        pdfObjectPath === undefined
+          ? (owners.get(path) ?? owners.get(path.split('/')[0]))
+          : pdfObjectPath;
+      if (key) paths.add(key);
+    }
+    return [...paths].map((path) => ({
+      path,
       formats: ['pdf'],
-      url: this.generateResourceUrl(pathForFe),
-    });
+      url: encodeURIComponent(path),
+    }));
   }
 
   /**
@@ -311,20 +293,11 @@ export class ResourceContentService {
 
     t0 = Date.now();
     const hits = await this.retrievalService.getContentsByPaths(chunkPaths);
-    const contentByPath = new Map(hits.map((h) => [h.path, h.content]));
-    const documentCandidates = chunkPaths
-      .map((chunkPath) => {
-        const content = contentByPath.get(
-          this.normalizeResourcePath(chunkPath),
-        );
-        if (!content) return null;
-        const title = chunkPath.split('/').pop() || chunkPath || '문서';
-        return { title, content, path: chunkPath };
-      })
-      .filter(
-        (r): r is { title: string; content: string; path: string } =>
-          r !== null,
-      );
+    const byPath = new Map(hits.map((hit) => [hit.path, hit]));
+    const documentCandidates = chunkPaths.flatMap((path) => {
+      const hit = byPath.get(RetrievalService.stripKnownExtension(path));
+      return hit?.content ? [{ ...hit, path }] : [];
+    });
     this.logger.log(
       `[PERF] getContentsByPaths(신 형식, ${chunkPaths.length}개): ${Date.now() - t0}ms`,
     );
@@ -344,11 +317,15 @@ export class ResourceContentService {
     );
 
     const contents: string[] = [];
-    const mdUsed: Array<{ path: string; formats: string[] }> = [];
+    const mdUsed: UsedResource[] = [];
 
     for (const doc of documentCandidates) {
       contents.push(formatRelevantDocument(doc.content));
-      mdUsed.push({ path: doc.path, formats: ['md'] });
+      mdUsed.push({
+        path: doc.path,
+        formats: ['md'],
+        pdfObjectPath: doc.pdfObjectPath,
+      });
     }
 
     const selectedPaths = documentCandidates.map((doc) => doc.path);
@@ -417,10 +394,5 @@ export class ResourceContentService {
       );
     }
     return { content: '', usedResources: [], documents: [], pageImages: [] };
-  }
-
-  private generateResourceUrl(resourcePath: string): string {
-    const encodedPath = encodeURIComponent(resourcePath);
-    return encodedPath;
   }
 }

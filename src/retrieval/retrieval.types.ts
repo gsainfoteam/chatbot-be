@@ -7,6 +7,8 @@ export type ListResourceItem = {
   description: string;
   /** text 문서는 원본 PDF가 없어 FE 참조 목록에서 제외한다. */
   sourceType?: 'pdf' | 'text';
+  /** Exact GCS key, null if no original PDF is registered. */
+  pdfObjectPath?: string | null;
   chunks: Array<{ path: string; description: string }>;
 };
 
@@ -23,4 +25,5 @@ export type ListResourcesResult = {
 export type ChunkContentHit = {
   path: string;
   content: string;
+  pdfObjectPath: string | null;
 };

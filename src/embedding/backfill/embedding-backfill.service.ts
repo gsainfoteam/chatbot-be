@@ -34,7 +34,7 @@ export class EmbeddingBackfillService {
         host: this.config.getOrThrow<string>('DB_HOST'),
         port: Number(this.config.get('DB_PORT', 5432)),
         database: this.config.getOrThrow<string>('DB_NAME'),
-        username: this.config.getOrThrow<string>('DB_USER'),
+        user: this.config.getOrThrow<string>('DB_USER'),
         password: this.config.getOrThrow<string>('DB_PASSWORD'),
         ssl: ssl === true || ssl === 'true',
       },

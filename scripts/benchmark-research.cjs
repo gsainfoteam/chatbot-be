@@ -9,8 +9,8 @@ require('ts-node/register/transpile-only');
 require('reflect-metadata');
 const { readFileSync } = require('node:fs');
 const { parseEnv } = require('node:util');
-const postgres = require('postgres');
-const { drizzle } = require('drizzle-orm/postgres-js');
+const { Pool } = require('pg');
+const { drizzle } = require('drizzle-orm/node-postgres');
 const { ConfigService } = require('@nestjs/config');
 const { HttpService } = require('@nestjs/axios');
 const { Logger } = require('@nestjs/common');
@@ -19,20 +19,18 @@ const env = { ...parseEnv(readFileSync('.env', 'utf8')), ...process.env };
 const { buildDatabaseSslOptions } = require('../src/db/ssl-options');
 let client;
 function createReadOnlyClient() {
-  return postgres({
+  return new Pool({
     host: env.DB_HOST,
     port: Number(env.DB_PORT),
-    username: env.DB_USER,
+    user: env.DB_USER,
     password: env.DB_PASSWORD,
     database: env.DB_NAME,
     ssl: buildDatabaseSslOptions(env.DB_SSL === 'true', env),
     max: 2,
-    connect_timeout: 10,
-    connection: {
-      default_transaction_read_only: 'on',
-      statement_timeout: '15000',
-      application_name: 'chatbot-research-readonly-benchmark',
-    },
+    connectionTimeoutMillis: 10_000,
+    options: '-c default_transaction_read_only=on',
+    statement_timeout: 15_000,
+    application_name: 'chatbot-research-readonly-benchmark',
   });
 }
 // Avoid logging application prompts, document content, endpoint URLs or credentials.
@@ -104,7 +102,7 @@ function instrument(object, name, label = name) {
   };
 }
 async function stats() {
-  const rows = await client`
+  const { rows } = await client.query(`
     with recent as (
       select metadata->'evaluation' e, created_at from messages
       where role='assistant' and created_at > now() - interval '7 days'
@@ -117,7 +115,7 @@ async function stats() {
       percentile_cont(0.9) within group (order by (e->>'researchMs')::numeric) research_p90_ms,
       percentile_cont(0.5) within group (order by (e->>'totalMs')::numeric) total_median_ms,
       avg((e->>'rounds')::numeric) avg_rounds, min(created_at) since, max(created_at) until
-    from recent group by 1,2`;
+    from recent group by 1,2`);
   emit({ event: 'historical-summary', rows });
 }
 function providerHttp(provider) {
@@ -503,8 +501,8 @@ async function main() {
       throw new Error('Expected stats, live, web or models');
     if (command === 'stats' || command === 'live') {
       client = createReadOnlyClient();
-      const check = await client`show transaction_read_only`;
-      if (check[0].transaction_read_only !== 'on')
+      const { rows: [check] } = await client.query('show transaction_read_only');
+      if (check?.transaction_read_only !== 'on')
         throw new Error('Database is not read-only');
     }
     if (command === 'stats') await stats();
@@ -515,7 +513,7 @@ async function main() {
     emit({ event: 'error', name: error.name, code: error.code });
     process.exitCode = 1;
   } finally {
-    await client?.end({ timeout: 2 });
+    await client?.end();
   }
 }
 if (require.main === module) void main();

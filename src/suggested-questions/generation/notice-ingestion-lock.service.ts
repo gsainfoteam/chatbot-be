@@ -1,6 +1,6 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import postgres from 'postgres';
+import { Client } from 'pg';
 import { buildDatabaseSslOptions } from '../../db/ssl-options';
 
 // Shared by manual runs and cron on all replicas; distinct from other workers.
@@ -19,31 +19,36 @@ export class NoticeIngestionLock {
     const combined = AbortSignal.any([signal, disconnected.signal]);
     const ssl = this.config.get<boolean | string>('DB_SSL');
     // A dedicated session holds the lock without a long-running transaction.
-    const client = postgres({
+    const client = new Client({
       host: this.config.getOrThrow<string>('DB_HOST'),
       port: Number(this.config.getOrThrow('DB_PORT')),
       database: this.config.getOrThrow<string>('DB_NAME'),
-      username: this.config.getOrThrow<string>('DB_USER'),
+      user: this.config.getOrThrow<string>('DB_USER'),
       password: this.config.getOrThrow<string>('DB_PASSWORD'),
       ssl: buildDatabaseSslOptions(ssl === true || ssl === 'true'),
-      max: 1,
-      connect_timeout: 10,
-      idle_timeout: 0,
-      max_lifetime: null,
-      connection: { statement_timeout: 15000 },
-      // Losing the session loses the lock, so cancel any in-flight API call.
-      onclose: () =>
-        disconnected.abort(new Error('Notice ingestion lock session closed')),
+      connectionTimeoutMillis: 10_000,
+      statement_timeout: 15_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 60_000,
     });
-    let session: postgres.ReservedSql | undefined;
+    // Losing the session loses the lock, so cancel any in-flight API call.
+    const onDisconnect = () =>
+      disconnected.abort(new Error('Notice ingestion lock session closed'));
+    client.on('error', onDisconnect);
+    client.once('end', onDisconnect);
+
+    const lockParameters = [LOCK_NAMESPACE, LOCK_KEY];
     let locked = false;
     try {
       combined.throwIfAborted();
-      session = await client.reserve();
+      await client.connect();
       combined.throwIfAborted();
-      const [row] = await session<{ acquired: boolean }[]>`
-        SELECT pg_try_advisory_lock(${LOCK_NAMESPACE}, ${LOCK_KEY}) AS acquired
-      `;
+      const {
+        rows: [row],
+      } = await client.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_lock($1, $2) AS acquired',
+        lockParameters,
+      );
       locked = row.acquired;
       combined.throwIfAborted();
       if (!locked) {
@@ -54,12 +59,12 @@ export class NoticeIngestionLock {
       return result;
     } finally {
       try {
-        if (locked && session && !disconnected.signal.aborted) {
-          await session`SELECT pg_advisory_unlock(${LOCK_NAMESPACE}, ${LOCK_KEY})`;
+        if (locked && !disconnected.signal.aborted) {
+          await client.query('SELECT pg_advisory_unlock($1, $2)', lockParameters);
         }
       } finally {
-        session?.release();
-        await client.end({ timeout: 5 });
+        client.removeListener('end', onDisconnect);
+        await client.end();
       }
     }
   }

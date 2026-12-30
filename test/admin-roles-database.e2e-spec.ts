@@ -9,8 +9,8 @@ import {
 import { Test } from '@nestjs/testing';
 import { InfoteamIdpService } from '@lib/infoteam-idp';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import { AdminUsersController } from '../src/admin/admin-users.controller';
 import { AdminUsersService } from '../src/admin/admin-users.service';
 import { AuthController } from '../src/auth/auth.controller';
@@ -29,7 +29,7 @@ const PATH = '/api/v1/admin/users';
 
 describeDatabase('Admin role management with real JWT and PostgreSQL', () => {
   const namespace = `admin_roles_${randomUUID().replaceAll('-', '')}`;
-  let client: postgres.Sql;
+  let client: Pool;
   let db: Database;
   let app: NestFastifyApplication;
   let jwt: JwtService;
@@ -40,13 +40,14 @@ describeDatabase('Admin role management with real JWT and PostgreSQL', () => {
   beforeAll(async () => {
     if (!/_tests?$/.test(new URL(databaseUrl!).pathname))
       throw new Error('Use a dedicated _test or _tests database');
-    client = postgres(databaseUrl!, {
+    client = new Pool({
+      connectionString: databaseUrl!,
       max: 5,
-      connection: { search_path: `${namespace},public` },
+      options: `-c search_path=${namespace},public`,
     });
-    await client.unsafe(`CREATE SCHEMA "${namespace}"`);
+    await client.query(`CREATE SCHEMA "${namespace}"`);
     // Only the existing admins table is needed; keep fixtures isolated from other E2E suites.
-    await client.unsafe(`CREATE TYPE admin_role AS ENUM ('ADMIN', 'SUPER_ADMIN');
+    await client.query(`CREATE TYPE admin_role AS ENUM ('ADMIN', 'SUPER_ADMIN');
       CREATE TABLE admins (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         idp_uuid varchar(255) NOT NULL UNIQUE,
@@ -90,7 +91,7 @@ describeDatabase('Admin role management with real JWT and PostgreSQL', () => {
   });
 
   beforeEach(async () => {
-    await client`TRUNCATE admins`;
+    await client.query('TRUNCATE admins');
     [root, otherRoot, member] = await db
       .insert(admins)
       .values([
@@ -119,7 +120,7 @@ describeDatabase('Admin role management with real JWT and PostgreSQL', () => {
   afterAll(async () => {
     await app?.close();
     if (client) {
-      await client.unsafe(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+      await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
       await client.end();
     }
   });

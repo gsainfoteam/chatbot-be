@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import {
   documents,
   messages,
@@ -31,7 +31,7 @@ describeDatabase('Unanswered questions database (e2e)', () => {
   const testPrefix = `uq-e2e-${Date.now()}`;
   const ownerUuid = `${testPrefix}-owner`;
   const collaboratorUuid = `${testPrefix}-collaborator`;
-  let client: ReturnType<typeof postgres>;
+  let client: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
   let repo: UnansweredQuestionsRepository;
   let ownerKeyId: string;
@@ -49,16 +49,16 @@ describeDatabase('Unanswered questions database (e2e)', () => {
         'Unanswered questions database E2E requires DB_NAME ending in _test',
       );
     }
-    client = postgres({
+    client = new Pool({
       host: process.env.DB_HOST ?? '127.0.0.1',
       port: Number(process.env.DB_PORT ?? 5432),
       database,
-      username: process.env.DB_USER ?? 'postgres',
+      user: process.env.DB_USER ?? 'postgres',
       password: process.env.DB_PASSWORD ?? 'postgres',
       max: 3,
       // timestamp(without time zone) 컬럼을 앱 시계와 DB 시계로 섞어 쓰면
       // UTC가 아닌 세션에서 어긋나므로, 일부러 비UTC 세션으로 검증한다.
-      connection: { TimeZone: 'Asia/Seoul' },
+      options: '-c TimeZone=Asia/Seoul',
     });
     db = drizzle(client, { schema });
     repo = new UnansweredQuestionsRepository(db as unknown as Database);

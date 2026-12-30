@@ -29,8 +29,8 @@
  *   `bun run db:backfill:answers`
  *   (선택) BACKFILL_LOCK_TIMEOUT_MS 로 잠금 대기 시간(ms)을 조정할 수 있다.
  */
-import postgres from 'postgres';
-import { drizzle } from 'drizzle-orm/postgres-js';
+import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '../db/schema';
 import { buildDatabaseSslOptions } from '../db/ssl-options';
 import {
@@ -67,19 +67,20 @@ async function main(): Promise<void> {
   // DB 연결 전에 환경변수를 검증해 잘못된 값이면 곧바로 실패한다.
   const lockTimeoutMs = resolveLockTimeoutMsFromEnv();
 
-  const client = postgres({
+  const client = new Client({
     host: requireEnv('DB_HOST'),
     port: Number(process.env.DB_PORT ?? 5432),
     database: requireEnv('DB_NAME'),
-    username: requireEnv('DB_USER'),
+    user: requireEnv('DB_USER'),
     password: requireEnv('DB_PASSWORD'),
-    max: 1,
+    connectionTimeoutMillis: 30_000,
     ssl: buildDatabaseSslOptions(process.env.DB_SSL === 'true'),
   });
-  const db = drizzle(client, { schema });
-
   try {
-    // runBackfill 내부 트랜잭션에서 오류가 나면 postgres가 자동으로 전체 롤백한다.
+    // A dedicated client can be closed even if Drizzle's BEGIN fails.
+    await client.connect();
+    const db = drizzle(client, { schema });
+    // runBackfill 내부 트랜잭션에서 오류가 나면 전체 롤백한다.
     const result = await runBackfill(db, { lockTimeoutMs });
     console.log(
       `[backfill-usage-answers] completed successfully. processed=${result.processed}, rows=${result.applied}`,

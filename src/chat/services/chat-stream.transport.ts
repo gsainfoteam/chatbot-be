@@ -3,6 +3,7 @@ import { maskPersonalInfo } from '../agent/tools/ziggle/notice-text';
 import { StringDecoder } from 'node:string_decoder';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { WIDGET_SESSION_EXPIRY_HEADER } from '../../widget-auth/widget-session.constants';
 import { PassThrough, type Readable } from 'stream';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { LlmUsage } from '../types/llm.types';
@@ -59,6 +60,7 @@ export class ChatStreamTransport {
       'X-Accel-Buffering': 'no',
       'Access-Control-Allow-Origin': corsOrigin,
       'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Expose-Headers': WIDGET_SESSION_EXPIRY_HEADER,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers':
         'Content-Type, Authorization, Last-Event-ID',

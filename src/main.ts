@@ -7,6 +7,7 @@ import { ValidationPipe, BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { WIDGET_SESSION_EXPIRY_HEADER } from './widget-auth/widget-session.constants';
 import { EmbeddingBackfillWorker } from './embedding/backfill/embedding-backfill.worker';
 import {
   initializeMetrics,
@@ -138,7 +139,7 @@ async function bootstrap() {
       `https://${configService.get<string>('DOMAIN_NAME') ?? ''}`,
     ],
     credentials: true,
-    exposedHeaders: ['Retry-After'],
+    exposedHeaders: ['Retry-After', WIDGET_SESSION_EXPIRY_HEADER],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Content-Type',

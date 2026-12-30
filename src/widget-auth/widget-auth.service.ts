@@ -7,7 +7,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { ConfigService } from '@nestjs/config';
+import { WIDGET_SESSION_SECONDS } from './widget-session.constants';
 import { DB_CONNECTION, type Database, widgetKeys, sessions } from '../db';
 import { eq } from 'drizzle-orm';
 import {
@@ -25,7 +25,6 @@ export class WidgetAuthService {
   constructor(
     @Inject(DB_CONNECTION) private db: Database,
     private jwtService: JwtService,
-    private configService: ConfigService,
   ) {}
 
   async createSession(
@@ -82,11 +81,11 @@ export class WidgetAuthService {
     }
 
     // 3. 세션 ID와 JWT 토큰 생성
-    const expiresInSeconds = 1800; // 30분
-    const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
+    const expiresAt = new Date(Date.now() + WIDGET_SESSION_SECONDS * 1000);
     const sessionId = randomUUID();
 
     const payload = {
+      channel: 'widget',
       sessionId,
       widgetKeyId: widgetKey.id,
     };
@@ -110,7 +109,7 @@ export class WidgetAuthService {
     // 5. 응답 반환
     return {
       sessionToken,
-      expiresIn: expiresInSeconds,
+      expiresIn: WIDGET_SESSION_SECONDS,
     };
   }
 }

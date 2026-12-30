@@ -88,6 +88,7 @@ describe('ChatStreamTransport', () => {
         'X-Accel-Buffering': 'no',
         'Access-Control-Allow-Origin': 'http://localhost:5173',
         'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Expose-Headers': 'X-Widget-Session-Expires-At',
       }),
     );
   });

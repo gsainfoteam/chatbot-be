@@ -8,8 +8,9 @@ export class WidgetSessionResponseDto {
   sessionToken: string;
 
   @ApiProperty({
-    description: '토큰 만료 시간(초)',
-    example: 3600,
+    description:
+      '위젯 세션의 비활동 만료 시간(초). 인증된 API 요청마다 갱신됩니다.',
+    example: 86400,
   })
   expiresIn: number;
 }

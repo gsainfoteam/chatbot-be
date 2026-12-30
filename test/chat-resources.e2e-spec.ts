@@ -24,17 +24,28 @@ describe('Widget resource links (e2e)', () => {
   const get = jest.fn();
   const jwt = new JwtService({ secret: 'test-only' });
   const headers = {
-    authorization: 'Bearer ' + jwt.sign({ sessionId: 'test-session' }),
+    authorization:
+      'Bearer ' +
+      jwt.sign({
+        channel: 'widget',
+        sessionId: 'test-session',
+        widgetKeyId: 'widget',
+      }),
   };
   const base = '/api/v1/widget/messages/resources/';
   const bytes = Buffer.from('%PDF-1.3\n');
   const sessionQuery = {
-    select: jest.fn().mockReturnThis(),
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
     from: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
-    limit: jest
-      .fn()
-      .mockResolvedValue([{ id: 'test-session', widgetKeyId: 'widget' }]),
+    returning: jest.fn().mockImplementation(async () => [
+      {
+        sessionId: 'test-session',
+        widgetKeyId: 'widget',
+        expiresAt: new Date(Date.now() + 86400000),
+      },
+    ]),
   };
   const repo = {
     listReadyWithChunks: jest.fn(),
@@ -218,6 +229,34 @@ describe('Widget resource links (e2e)', () => {
         (key) => 'https://resource.example/resource/' + encodeURIComponent(key),
       ),
     );
+  });
+
+  it('opens an old PDF link with a fresh session and returns its renewed deadline', async () => {
+    const url = base + encodeURIComponent('2026-Campus Life_최종.pdf');
+    sessionQuery.returning.mockResolvedValueOnce([]);
+    const expired = await app.inject({ method: 'GET', url, headers });
+    expect(expired.statusCode).toBe(401);
+    expect(expired.headers['x-widget-session-expires-at']).toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+    const before = Date.now();
+    const fresh = await app.inject({
+      method: 'GET',
+      url,
+      headers: {
+        authorization:
+          'Bearer ' +
+          jwt.sign({
+            channel: 'widget',
+            sessionId: 'fresh-session',
+            widgetKeyId: 'widget',
+          }),
+      },
+    });
+    expect(fresh.statusCode).toBe(200);
+    expect(fresh.rawPayload).toEqual(bytes);
+    expect(
+      Date.parse(String(fresh.headers['x-widget-session-expires-at'])),
+    ).toBeGreaterThanOrEqual(before + 86400000);
   });
 
   it('requires a valid widget session before any resource request', async () => {

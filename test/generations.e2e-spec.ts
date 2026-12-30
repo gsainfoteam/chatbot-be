@@ -246,17 +246,16 @@ suite('durable generations with PostgreSQL and two instances', () => {
         questionLimitWindowSeconds: 3600,
       })
       .returning();
-    const [s] = await db
-      .insert(schema.sessions)
-      .values({
-        widgetKeyId: key.id,
-        sessionToken: randomUUID(),
-        pageUrl: 'https://example.test',
-        expiresAt: new Date(Date.now() + 1800000),
-      })
-      .returning();
-    session = { sessionId: s.id, widgetKeyId: key.id };
-    auth = { authorization: 'Bearer ' + jwt.sign({ sessionId: s.id }) };
+    session = { sessionId: randomUUID(), widgetKeyId: key.id };
+    const sessionToken = jwt.sign({ ...session, channel: 'widget' });
+    await db.insert(schema.sessions).values({
+      id: session.sessionId,
+      widgetKeyId: key.id,
+      sessionToken,
+      pageUrl: 'https://example.test',
+      expiresAt: new Date(Date.now() + 1800000),
+    });
+    auth = { authorization: 'Bearer ' + sessionToken };
     producer = jest.fn(async () => ({
       stream: Readable.from([tokenChunk('학교 안내입니다.'), done]),
       resources: [],
@@ -402,6 +401,13 @@ suite('durable generations with PostgreSQL and two instances', () => {
       { headers: auth, signal: controller.signal },
     );
     expect(response.headers.get('x-accel-buffering')).toBe('no');
+    expect(response.headers.get('access-control-expose-headers')).toContain(
+      'X-Widget-Session-Expires-At',
+    );
+    const initialExpiry = Date.parse(
+      response.headers.get('x-widget-session-expires-at') ?? '',
+    );
+    expect(initialExpiry).toBeGreaterThan(Date.now() + 23 * 3600000);
     expect(response.headers.get('cache-control')).toBe(
       'no-cache, no-transform',
     );
@@ -427,6 +433,9 @@ suite('durable generations with PostgreSQL and two instances', () => {
       url: `${root}/${id}/events?after=${partial.lastEventId}`,
       headers: auth,
     });
+    expect(
+      Date.parse(String(replay.headers['x-widget-session-expires-at'])),
+    ).toBeGreaterThanOrEqual(initialExpiry);
     expect(replay.body).toContain('다음 문장.');
     expect(replay.body).not.toContain('첫 문장.');
     expect(replay.body).toContain('event: completed');
@@ -692,18 +701,55 @@ suite('durable generations with PostgreSQL and two instances', () => {
     );
   });
 
+  it('renews the same session across instances without reviving it after expiry', async () => {
+    const { row } = await repoA.accept(session, input(), []);
+    const url = root + '/' + row.id;
+    const before = Date.now();
+    const response = await appB.inject({ method: 'GET', url, headers: auth });
+    expect(response.statusCode).toBe(200);
+    const [stored] = await db
+      .select()
+      .from(schema.sessions)
+      .where(eq(schema.sessions.id, session.sessionId));
+    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + 86400000,
+    );
+    expect(response.headers['x-widget-session-expires-at']).toBe(
+      stored.expiresAt.toISOString(),
+    );
+    expect('Bearer ' + stored.sessionToken).toBe(auth.authorization);
+
+    const expiredAt = new Date(Date.now() - 1000);
+    await db
+      .update(schema.sessions)
+      .set({ expiresAt: expiredAt })
+      .where(eq(schema.sessions.id, session.sessionId));
+    const expired = await appA.inject({ method: 'GET', url, headers: auth });
+    expect(expired.statusCode).toBe(401);
+    expect(expired.headers['x-widget-session-expires-at']).toBeUndefined();
+    const [after] = await db
+      .select()
+      .from(schema.sessions)
+      .where(eq(schema.sessions.id, session.sessionId));
+    expect(after.expiresAt).toEqual(expiredAt);
+  });
+
   it('rejects foreign sessions on snapshots, by-request lookup, events and cancel; requires a valid token', async () => {
     const request = input();
     const accepted = await repoA.accept(session, request, []);
-    const [other] = await db
-      .insert(schema.sessions)
-      .values({
-        widgetKeyId: session.widgetKeyId,
-        sessionToken: randomUUID(),
-        pageUrl: 'https://example.test',
-        expiresAt: new Date(Date.now() + 1800000),
-      })
-      .returning();
+    const otherId = randomUUID();
+    const otherToken = jwt.sign({
+      ...session,
+      sessionId: otherId,
+      channel: 'widget',
+    });
+    await db.insert(schema.sessions).values({
+      id: otherId,
+      widgetKeyId: session.widgetKeyId,
+      sessionToken: otherToken,
+      pageUrl: 'https://example.test',
+      expiresAt: new Date(Date.now() + 1800000),
+    });
     for (const [method, path] of [
       ['GET', `/${accepted.row.id}`],
       ['GET', `/by-request/${request.clientRequestId}`],
@@ -714,7 +760,7 @@ suite('durable generations with PostgreSQL and two instances', () => {
         method,
         url: root + path,
         headers: {
-          authorization: 'Bearer ' + jwt.sign({ sessionId: other.id }),
+          authorization: 'Bearer ' + otherToken,
         },
       });
       expect(response.statusCode).toBe(404);

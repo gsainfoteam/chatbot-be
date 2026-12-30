@@ -851,7 +851,8 @@ components:
           description: "JWT Access Token"
         expiresIn:
           type: integer
-          description: "토큰 만료 시간(초)"
+          description: "세션 비활동 만료 시간(초). 인증 요청 시 갱신된 UTC 만료 시각을 X-Widget-Session-Expires-At 헤더로 반환합니다."
+          example: 86400
 
     # --- Chat ---
     ChatMessageInput:

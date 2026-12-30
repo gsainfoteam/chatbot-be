@@ -6,69 +6,98 @@ import {
   Inject,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { FastifyRequest } from 'fastify';
-import { DB_CONNECTION, type Database } from '../../db';
-import { sessions } from '../../db/schema';
-import { eq, and, gt } from 'drizzle-orm';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import { DB_CONNECTION, type Database, sessions, widgetKeys } from '../../db';
+import type { SessionPayload } from '../decorators/current-session.decorator';
+import {
+  WIDGET_SESSION_EXPIRY_HEADER,
+  WIDGET_SESSION_SECONDS,
+} from '../../widget-auth/widget-session.constants';
+
+type WidgetClaims = SessionPayload & { channel?: string; exp?: number };
 
 @Injectable()
 export class WidgetSessionGuard implements CanActivate {
   constructor(
-    private jwtService: JwtService,
-    @Inject(DB_CONNECTION) private db: Database,
+    private readonly jwtService: JwtService,
+    @Inject(DB_CONNECTION) private readonly db: Database,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<FastifyRequest>();
-    const token = this.extractTokenFromHeader(request);
+    const http = context.switchToHttp();
+    const request = http.getRequest<
+      FastifyRequest & { session: SessionPayload }
+    >();
+    const token = /^Bearer ([^\s]+)$/.exec(
+      request.headers.authorization ?? '',
+    )?.[1];
+    if (!token) throw new UnauthorizedException('No session token provided');
 
-    if (!token) {
-      throw new UnauthorizedException('No session token provided');
-    }
-
+    let claims: WidgetClaims;
     try {
-      // JWT 검증
-      const payload = await this.jwtService.verifyAsync(token);
-
-      // DB에서 세션 확인 (만료 여부 포함)
-      const [session] = await this.db
-        .select()
-        .from(sessions)
-        .where(
-          and(
-            eq(sessions.id, payload.sessionId),
-            gt(sessions.expiresAt, new Date()),
-            eq(sessions.channel, 'widget'),
-          ),
-        )
-        .limit(1);
-
-      if (!session) {
-        throw new UnauthorizedException('Invalid or expired session');
-      }
-
-      // request에 세션 정보 추가
-      (request as any).session = {
-        sessionId: session.id,
-        widgetKeyId: session.widgetKeyId,
-      };
-
-      return true;
-    } catch (error) {
-      if (error instanceof UnauthorizedException) {
-        throw error;
-      }
+      claims = await this.jwtService.verifyAsync<WidgetClaims>(token);
+    } catch {
       throw new UnauthorizedException('Invalid session token');
     }
-  }
 
-  private extractTokenFromHeader(request: FastifyRequest): string | undefined {
-    const authorization = request.headers.authorization;
-    if (!authorization) {
-      return undefined;
+    // Previously issued tokens have no channel and a fixed JWT expiration.
+    // Honour both original deadlines without turning them into sliding tokens.
+    const legacy =
+      claims.channel === undefined && typeof claims.exp === 'number';
+    if (
+      (!legacy && claims.channel !== 'widget') ||
+      !claims.sessionId ||
+      !claims.widgetKeyId
+    ) {
+      throw new UnauthorizedException('Invalid widget session');
     }
 
-    const [type, token] = authorization.split(' ');
-    return type === 'Bearer' ? token : undefined;
+    // Check and renew atomically. Concurrent requests must never shorten the
+    // deadline or resurrect an expired session. Our timestamp columns store UTC.
+    const now = new Date(Date.now());
+    const deadline = new Date(now.getTime() + WIDGET_SESSION_SECONDS * 1000);
+    const [session] = await this.db
+      .update(sessions)
+      .set({
+        expiresAt: legacy
+          ? sessions.expiresAt
+          : sql`greatest(${sessions.expiresAt}, ${deadline.toISOString()}::timestamp)`,
+      })
+      .from(widgetKeys)
+      .where(
+        and(
+          eq(sessions.id, claims.sessionId),
+          eq(sessions.widgetKeyId, claims.widgetKeyId),
+          eq(sessions.sessionToken, token),
+          eq(sessions.channel, 'widget'),
+          gt(sessions.expiresAt, now),
+          eq(widgetKeys.id, sessions.widgetKeyId),
+          eq(widgetKeys.status, 'ACTIVE'),
+        ),
+      )
+      .returning({
+        sessionId: sessions.id,
+        widgetKeyId: sessions.widgetKeyId,
+        expiresAt: sessions.expiresAt,
+      });
+    if (!session) throw new UnauthorizedException('Invalid or expired session');
+
+    request.session = {
+      sessionId: session.sessionId,
+      widgetKeyId: session.widgetKeyId,
+    };
+    // Fastify's hijacked SSE responses bypass reply.header().
+    const expiresAt = Math.min(
+      session.expiresAt.getTime(),
+      (claims.exp ?? Infinity) * 1000,
+    );
+    http
+      .getResponse<FastifyReply>()
+      .raw.setHeader(
+        WIDGET_SESSION_EXPIRY_HEADER,
+        new Date(expiresAt).toISOString(),
+      );
+    return true;
   }
 }

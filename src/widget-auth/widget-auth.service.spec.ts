@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import type { Database } from '../db';
+import { DB_CONNECTION, type Database } from '../db';
+import { WidgetAuthModule } from './widget-auth.module';
 import { WidgetSessionRequestDto } from '../common/dto/widget-session-request.dto';
 import { WidgetAuthService } from './widget-auth.service';
 
@@ -21,6 +23,7 @@ const widgetKey = {
 interface SessionRow {
   id: string;
   sessionToken: string;
+  expiresAt: Date;
   endUserKey?: string | null;
 }
 
@@ -91,11 +94,7 @@ describe('WidgetAuthService.createSession', () => {
   beforeEach(() => {
     db = new FakeDb();
     jwtService = new JwtService({ secret: 'test-secret' });
-    service = new WidgetAuthService(
-      db as unknown as Database,
-      jwtService,
-      new ConfigService(),
-    );
+    service = new WidgetAuthService(db as unknown as Database, jwtService);
   });
 
   it('creates a session for every overlapping request', async () => {
@@ -109,6 +108,41 @@ describe('WidgetAuthService.createSession', () => {
       [],
     );
     expect(db.sessionRows).toHaveLength(3);
+  });
+
+  it('issues a stable widget handle and a 24-hour database deadline', async () => {
+    // Load the production signing module so a shared fixed JWT TTL cannot
+    // silently shorten the widget session while the database still renews.
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        {
+          global: true,
+          module: class TestDependencies {},
+          providers: [
+            { provide: DB_CONNECTION, useValue: db },
+            {
+              provide: ConfigService,
+              useValue: new ConfigService({
+                JWT_SECRET: 'test-secret',
+                JWT_EXPIRES_IN: 3600,
+              }),
+            },
+          ],
+          exports: [DB_CONNECTION, ConfigService],
+        },
+        WidgetAuthModule,
+      ],
+    }).compile();
+    const before = Date.now();
+    const result = await moduleRef.get(WidgetAuthService).createSession(dto);
+    await moduleRef.close();
+    expect(result.expiresIn).toBe(86400);
+    const expires = db.sessionRows[0].expiresAt.getTime();
+    expect(expires).toBeGreaterThanOrEqual(before + 86400000);
+    expect(expires).toBeLessThanOrEqual(Date.now() + 86400000);
+    const claims = jwtService.verify(result.sessionToken);
+    expect(claims.channel).toBe('widget');
+    expect(claims.exp).toBeUndefined();
   });
 
   it('stores the issued token on the session it points to', async () => {

@@ -1,6 +1,5 @@
-import type { Client } from 'pg';
+import { Client } from 'pg';
 import { buildDatabaseSslOptions } from '../../db/ssl-options';
-import { withSessionAdvisoryLock } from '../../db/session-advisory-lock';
 import type { BackfillChunk, BackfillStore } from './backfill-runner';
 
 // Distinct from the startup migration lock. Shared by CLI and all app replicas.
@@ -34,10 +33,10 @@ export class PostgresBackfillStore implements BackfillStore {
       FROM document_chunks c JOIN documents d ON d.id = c.document_id
       WHERE ${all ? 'TRUE' : 'c.embedding IS NULL'}
         AND c.id <= $1::uuid
-        AND ($2::uuid IS NULL OR c.id > $2::uuid)
-      ORDER BY c.id LIMIT $3
+        ${after ? 'AND c.id > $3::uuid' : ''}
+      ORDER BY c.id LIMIT $2
       `,
-      [through, after, limit],
+      after ? [through, limit, after] : [through, limit],
     );
     return rows;
   }
@@ -99,16 +98,46 @@ export async function withBackfillLock<T>(
   signal: AbortSignal,
   operation: (store: BackfillStore, signal: AbortSignal) => Promise<T>,
 ): Promise<T | null> {
-  const result = await withSessionAdvisoryLock(
-    { ...options, ssl: buildDatabaseSslOptions(options.ssl) },
-    {
-      namespace: LOCK_NAMESPACE,
-      key: LOCK_KEY,
-      disconnectMessage: 'Backfill database session closed',
-    },
-    signal,
-    (client, lockedSignal) =>
-      operation(new PostgresBackfillStore(client, lockedSignal), lockedSignal),
-  );
-  return result.acquired ? result.value : null;
+  const disconnected = new AbortController();
+  const combined = AbortSignal.any([signal, disconnected.signal]);
+  const client = new Client({
+    ...options,
+    ssl: buildDatabaseSslOptions(options.ssl),
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 15_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 60_000,
+  });
+  // A lost session loses its advisory lock. Abort before continuing any work.
+  const onDisconnect = () =>
+    disconnected.abort(new Error('Backfill database session closed'));
+  client.on('error', onDisconnect);
+  client.once('end', onDisconnect);
+
+  const lockParameters = [LOCK_NAMESPACE, LOCK_KEY];
+  let locked = false;
+  try {
+    combined.throwIfAborted();
+    await client.connect();
+    combined.throwIfAborted();
+    const {
+      rows: [row],
+    } = await client.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_lock($1, $2) AS acquired',
+      lockParameters,
+    );
+    locked = row.acquired;
+    combined.throwIfAborted();
+    if (!locked) return null;
+    return await operation(new PostgresBackfillStore(client, combined), combined);
+  } finally {
+    try {
+      if (locked && !disconnected.signal.aborted) {
+        await client.query('SELECT pg_advisory_unlock($1, $2)', lockParameters);
+      }
+    } finally {
+      client.removeListener('end', onDisconnect);
+      await client.end();
+    }
+  }
 }

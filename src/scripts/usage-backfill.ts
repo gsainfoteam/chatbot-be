@@ -135,7 +135,7 @@ export function aggregateUsageAnswerRows(
  * total_tokens / total_requests는 절대 변경하지 않는다.
  */
 export async function runBackfill(
-  db: Database,
+  db: Pick<Database, 'transaction'>,
   options: RunBackfillOptions = {},
 ): Promise<RunBackfillResult> {
   const lockTimeoutMs = parseLockTimeoutMs(

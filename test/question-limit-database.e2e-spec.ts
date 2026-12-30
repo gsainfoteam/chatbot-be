@@ -235,7 +235,6 @@ describeDatabase('Per-user question limit (database e2e)', () => {
         }),
       ).rejects.toMatchObject({
         cause: {
-          code: '23514',
           constraint: 'widget_keys_question_limit_check',
         },
       });

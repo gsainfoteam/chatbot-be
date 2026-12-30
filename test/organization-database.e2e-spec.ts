@@ -701,8 +701,6 @@ describeDatabase('Organization database invariants (e2e)', () => {
         role: 'ADMIN',
       },
     });
-    // Keep this membership-only scenario separate from the documents in
-    // the shared target organization seeded for the listing tests.
     const [retainedOrganization] = await db
       .insert(organizations)
       .values({

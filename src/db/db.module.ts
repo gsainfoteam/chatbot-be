@@ -3,6 +3,7 @@ import {
   Global,
   Inject,
   OnModuleInit,
+  OnModuleDestroy,
   OnApplicationShutdown,
   Logger,
 } from '@nestjs/common';
@@ -15,52 +16,108 @@ import {
   type DatabaseConnectionParams,
 } from './index';
 
-function databaseConnectionParams(
-  configService: ConfigService,
-): DatabaseConnectionParams {
-  const ssl = configService.get<boolean | string>('DB_SSL', false);
-  return {
-    host: configService.getOrThrow<string>('DB_HOST'),
-    port: configService.getOrThrow<number>('DB_PORT'),
-    user: configService.getOrThrow<string>('DB_USER'),
-    password: configService.getOrThrow<string>('DB_PASSWORD'),
-    database: configService.getOrThrow<string>('DB_NAME'),
-    sslEnabled: ssl === true || ssl === 'true',
-  };
-}
-
 @Global()
 @Module({
   providers: [
     {
       provide: DB_CONNECTION,
-      useFactory: (configService: ConfigService): Database =>
-        createDatabaseConnection(databaseConnectionParams(configService)),
+      useFactory: (configService: ConfigService): Database => {
+        const host = configService.getOrThrow<string>('DB_HOST');
+        const port = configService.getOrThrow<number>('DB_PORT');
+        const user = configService.getOrThrow<string>('DB_USER');
+        const password = configService.getOrThrow<string>('DB_PASSWORD');
+        const database = configService.getOrThrow<string>('DB_NAME');
+
+        // 환경 변수는 문자열이므로 명시적으로 boolean 변환
+        const sslValue = configService.get<string>('DB_SSL', 'false');
+        const ssl = sslValue === 'true';
+
+        // 보안: connection string 대신 개별 파라미터 사용하여 GitGuardian 감지 방지
+        const params: DatabaseConnectionParams = {
+          host,
+          port,
+          user,
+          password,
+          database,
+          sslEnabled: ssl,
+        };
+
+        return createDatabaseConnection(params);
+      },
       inject: [ConfigService],
     },
   ],
   exports: [DB_CONNECTION],
 })
-export class DbModule implements OnModuleInit, OnApplicationShutdown {
+export class DbModule
+  implements OnModuleInit, OnModuleDestroy, OnApplicationShutdown
+{
   private readonly logger = new Logger(DbModule.name);
+  private shutdownStartedAt?: number;
 
   constructor(
     private readonly configService: ConfigService,
     @Inject(DB_CONNECTION) private readonly db: Database,
   ) {}
 
+  onModuleDestroy(): void {
+    // This hook runs before workers drain in beforeApplicationShutdown.
+    this.shutdownStartedAt = performance.now();
+  }
+
   async onApplicationShutdown(): Promise<void> {
-    await this.db.$client.end();
+    const elapsed =
+      this.shutdownStartedAt === undefined
+        ? 0
+        : performance.now() - this.shutdownStartedAt;
+    const timeoutMs = Math.min(
+      5_000,
+      // Keep pool cleanup within the existing GenerationWorker drain budget.
+      Math.max(0, 310_000 - elapsed),
+    );
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.db.$client.end(),
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(() => {
+            this.logger.warn(
+              'Database pool shutdown exceeded its remaining shutdown budget',
+            );
+            resolve();
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async onModuleInit() {
     // Run migrations on startup
-    const params = databaseConnectionParams(this.configService);
+    const host = this.configService.getOrThrow<string>('DB_HOST');
+    const port = this.configService.getOrThrow<number>('DB_PORT');
+    const user = this.configService.getOrThrow<string>('DB_USER');
+    const password = this.configService.getOrThrow<string>('DB_PASSWORD');
+    const database = this.configService.getOrThrow<string>('DB_NAME');
 
-    this.logger.log(
-      `Connecting to database at ${params.host}:${params.port}/${params.database}`,
-    );
-    this.logger.log(`SSL enabled: ${params.sslEnabled}`);
+    // 환경 변수는 문자열이므로 명시적으로 boolean 변환
+    const sslValue = this.configService.get<string>('DB_SSL', 'false');
+    const ssl = sslValue === 'true';
+
+    // 보안: connection string 대신 개별 파라미터 사용하여 GitGuardian 감지 방지
+    const params: DatabaseConnectionParams = {
+      host,
+      port,
+      user,
+      password,
+      database,
+      sslEnabled: ssl,
+    };
+
+    this.logger.log(`Connecting to database at ${host}:${port}/${database}`);
+    this.logger.log(`DB_SSL env value: ${sslValue}`);
+    this.logger.log(`SSL enabled: ${ssl}`);
 
     try {
       await runMigrations(params);
